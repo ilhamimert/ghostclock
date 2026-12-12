@@ -53,7 +53,8 @@ pub struct Recommendation {
 
 pub struct Advisor {
     policy: Policy,
-    recent: VecDeque<Instant>,
+    /// Saatlik pencerede uygun sayılan olaylar: (ilk zaman, olay id).
+    recent: VecDeque<(Instant, u64)>,
 }
 
 /// GM / BMCA / priority ayarlarına dokunan hiçbir öneri yoktur (§11.3).
@@ -83,16 +84,19 @@ impl Advisor {
         while self
             .recent
             .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) >= RATE_WINDOW)
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= RATE_WINDOW)
         {
             self.recent.pop_front();
         }
+        // Aynı olayın güncellemeleri saatlik sınırı bir kez harcar.
+        let counted = self.recent.iter().any(|(_, id)| *id == incident.id);
         let p = &self.policy;
         let gates = [
             (!p.allow_automation, "otomasyon kapalı"),
             (p.kill_switch.exists(), "kill-switch"),
             (p.change_freeze, "change-freeze"),
-            (incident.suppressed, "fabric değişimiyle açıklanıyor"),
+            (incident.fabric_explained, "fabric değişimiyle açıklanıyor"),
+            (incident.maintenance.is_some(), "bakım penceresi"),
             (incident.min_confidence < p.min_confidence, "düşük güven"),
             (incident.affected.len() < 2, "tek kaynaklı kanıt"),
             (
@@ -104,7 +108,7 @@ impl Advisor {
                 "insan kararı gerektiren tür",
             ),
             (
-                self.recent.len() >= p.max_eligible_per_hour,
+                !counted && self.recent.len() >= p.max_eligible_per_hour,
                 "saatlik sınır",
             ),
         ];
@@ -112,8 +116,8 @@ impl Advisor {
             .into_iter()
             .filter_map(|(blocked, why)| blocked.then_some(why))
             .collect();
-        if blocked_by.is_empty() {
-            self.recent.push_back(now);
+        if blocked_by.is_empty() && !counted {
+            self.recent.push_back((now, incident.id));
         }
         Recommendation {
             incident_id: incident.id,
@@ -132,8 +136,12 @@ mod tests {
     use ghostclock_core::state::HealthState;
 
     fn incident(affected: usize) -> Incident {
+        with_id(1, affected)
+    }
+
+    fn with_id(id: u64, affected: usize) -> Incident {
         Incident {
-            id: 1,
+            id,
             suspect: Suspect {
                 kind: SuspectKind::Switch,
                 location: "leaf-1".into(),
@@ -144,6 +152,8 @@ mod tests {
             worst_state: HealthState::Critical,
             min_confidence: 0.9,
             suppressed: false,
+            fabric_explained: false,
+            maintenance: None,
         }
     }
 
@@ -178,13 +188,50 @@ mod tests {
     fn rate_limits_eligible_recommendations() {
         let mut a = Advisor::new(enabled());
         let now = Instant::now();
-        for _ in 0..3 {
-            assert!(a.advise(&incident(2), now).automation_eligible);
+        for id in 1..=3 {
+            assert!(a.advise(&with_id(id, 2), now).automation_eligible);
         }
-        assert!(!a.advise(&incident(2), now).automation_eligible);
+        assert_eq!(a.advise(&with_id(4, 2), now).blocked_by, ["saatlik sınır"]);
         assert!(
-            a.advise(&incident(2), now + RATE_WINDOW)
+            a.advise(&with_id(4, 2), now + RATE_WINDOW)
                 .automation_eligible
+        );
+    }
+
+    #[test]
+    fn updates_of_one_incident_use_a_single_rate_slot() {
+        let mut a = Advisor::new(enabled());
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert!(a.advise(&with_id(1, 2), now).automation_eligible);
+        }
+        assert!(a.advise(&with_id(2, 2), now).automation_eligible);
+        assert!(a.advise(&with_id(3, 2), now).automation_eligible);
+        assert!(!a.advise(&with_id(4, 2), now).automation_eligible);
+        // Daha önce sayılan olay, sınır dolsa da uygun kalır.
+        assert!(a.advise(&with_id(1, 2), now).automation_eligible);
+    }
+
+    #[test]
+    fn fabric_and_maintenance_gates_are_distinct() {
+        let mut a = Advisor::new(enabled());
+        let fabric = Incident {
+            suppressed: true,
+            fabric_explained: true,
+            ..incident(2)
+        };
+        let planned = Incident {
+            suppressed: true,
+            maintenance: Some("gece".into()),
+            ..incident(2)
+        };
+        assert_eq!(
+            a.advise(&fabric, Instant::now()).blocked_by,
+            ["fabric değişimiyle açıklanıyor"]
+        );
+        assert_eq!(
+            a.advise(&planned, Instant::now()).blocked_by,
+            ["bakım penceresi"]
         );
     }
 

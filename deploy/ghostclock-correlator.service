@@ -10,6 +10,9 @@ User=ghostclock
 Group=ghostclock
 StateDirectory=ghostclock
 Restart=on-failure
+# SIGTERM ile bildirim kuyrukları boşaltılır (en çok 5 sn).
+TimeoutStopSec=15
+# Webhook gizli dosyaları (hmac_secret_file, authorization_file) root:ghostclock 0640 olmalı.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

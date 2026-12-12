@@ -3,11 +3,22 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use ghostclock_link::TlsPaths;
 use serde::Deserialize;
 
 use crate::advisor::Policy;
+use crate::http::Endpoint;
+use crate::maintenance::{MaintenanceCfg, Window};
+use crate::notify::WebhookCfg;
+use crate::otlp::OtlpCfg;
+
+/// Kuzey yönü bildirim (opt-in; boşsa hiçbir şey gönderilmez).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NotifyCfg {
+    #[serde(default)]
+    pub webhooks: Vec<WebhookCfg>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Switch {
@@ -49,6 +60,12 @@ pub struct Config {
     pub topology: Topology,
     #[serde(default)]
     pub policy: Policy,
+    #[serde(default)]
+    pub notify: NotifyCfg,
+    #[serde(default)]
+    pub otlp: Option<OtlpCfg>,
+    #[serde(default)]
+    pub maintenance: Vec<MaintenanceCfg>,
 }
 
 fn default_metrics() -> String {
@@ -63,11 +80,45 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(text)?;
         cfg.topology.validate()?;
+        cfg.validate_outputs()?;
+        cfg.maintenance_windows()?;
         Ok(cfg)
+    }
+
+    /// URL biçimi ve https→ca kuralı (gizli dosyalar burada OKUNMAZ).
+    fn validate_outputs(&self) -> Result<()> {
+        let check = |url: &str, has_ca: bool| -> Result<()> {
+            let endpoint = Endpoint::parse(url)?;
+            ensure!(
+                !endpoint.https || has_ca,
+                "https uç noktası için `ca` zorunlu"
+            );
+            Ok(())
+        };
+        for w in &self.notify.webhooks {
+            check(&w.url, w.ca.is_some()).with_context(|| format!("webhook '{}'", w.name))?;
+        }
+        if let Some(o) = &self.otlp {
+            check(&o.endpoint, o.ca.is_some()).context("otlp")?;
+        }
+        Ok(())
+    }
+
+    pub fn maintenance_windows(&self) -> Result<Vec<Window>> {
+        self.maintenance.iter().map(Window::from_cfg).collect()
     }
 }
 
 impl Topology {
+    /// Node'un verilen bacağının ("B" dışında A) bağlı olduğu switch.
+    pub fn switch_of(&self, node: &str, leg: &str) -> Option<&str> {
+        let n = self.nodes.iter().find(|n| n.id == node)?;
+        match leg {
+            "B" => n.leg_b.as_deref(),
+            _ => n.leg_a.as_deref(),
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         let ids: HashSet<&str> = self.switches.iter().map(|s| s.id.as_str()).collect();
         ensure!(ids.len() == self.switches.len(), "switch id tekrarlı");

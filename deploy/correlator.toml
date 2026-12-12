@@ -32,3 +32,37 @@ parent = "spine-b"
 id    = "studio-a-rx-01"                      # node_id = sertifika SAN
 leg_a = "leaf-a1"
 leg_b = "leaf-b1"
+
+# --- Kuzey yönü bildirim (opt-in; ayrıntı: docs/northbound.md) ---------------
+# GhostClock komut göndermez; alıcı bildirimleri otomatik uygulamamalıdır.
+#
+# [[notify.webhooks]]
+# name               = "noc"
+# url                = "https://noc.example.net/hooks/ghostclock"
+# ca                 = "/etc/ghostclock/tls/noc-ca.pem"       # https için zorunlu
+# hmac_secret_file   = "/etc/ghostclock/secrets/noc.hmac"     # tek satır, 0640
+# authorization_file = "/etc/ghostclock/secrets/noc.auth"     # ör. "Bearer <belirteç>"
+# events             = ["opened", "updated", "resolved"]      # varsayılan: üçü de
+# include_suppressed = false
+# timeout_ms         = 5000
+
+# OTLP/HTTP JSON log ({endpoint}/v1/logs)
+# [otlp]
+# endpoint   = "http://127.0.0.1:4318"
+# timeout_ms = 5000
+
+# --- Bakım pencereleri (UTC) --------------------------------------------------
+# Olay yalnız etkilenen HER node/bacak kapsamdaysa bastırılır.
+# scope: switch id'leri, node id'leri veya "*".
+# Haftalık örnek:
+# [[maintenance]]
+# name   = "gece-bakimi"
+# scope  = ["leaf-a1"]
+# weekly = { days = ["sun"], start = "01:00", end = "03:00" }
+
+# Tek seferlik örnek. Tarih geçmişte olduğu için hiçbir şeyi bastırmaz.
+[[maintenance]]
+name  = "ornek-gecmis-pencere"
+scope = ["spine-a"]
+from  = "2000-01-01T00:00:00Z"
+to    = "2000-01-01T01:00:00Z"

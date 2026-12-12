@@ -2,7 +2,7 @@
 //! 1 olay + etkilenen node listesi.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ghostclock_core::config::Leg;
 use ghostclock_core::event::HealthEvent;
@@ -11,6 +11,7 @@ use ghostclock_link::FabricEvent;
 use serde::Serialize;
 
 use crate::config::Topology;
+use crate::maintenance::Window;
 
 /// Bu süre boyunca haber alınamayan node "kayıp" sayılır.
 const STALE: Duration = Duration::from_secs(15);
@@ -44,8 +45,13 @@ pub struct Incident {
     pub evidence: Vec<String>,
     pub worst_state: HealthState,
     pub min_confidence: f64,
-    /// Eş zamanlı fabric değişimiyle açıklanabiliyor: düşük öncelik.
+    /// Düşük öncelik: `fabric_explained` veya bir bakım penceresi.
     pub suppressed: bool,
+    /// Eş zamanlı fabric değişimiyle açıklanabiliyor.
+    pub fabric_explained: bool,
+    /// Etkilenen her node/bacağı kapsayan etkin bakım penceresinin adı.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,11 +69,21 @@ struct Seen {
     at: Instant,
 }
 
+/// Değerlendirme zamanı: süreler için monoton, pencereler için duvar saati.
+#[derive(Clone, Copy)]
+struct Clock {
+    now: Instant,
+    unix_s: i64,
+}
+
 pub struct Engine {
     topology: Topology,
+    windows: Vec<Window>,
     latest: BTreeMap<(String, String), Seen>,
     fabric: Vec<(FabricEvent, Instant)>,
     open: BTreeMap<Key, Incident>,
+    /// Açık olayların açılış anı.
+    opened_at: BTreeMap<Key, Instant>,
     next_id: u64,
 }
 
@@ -83,9 +99,11 @@ impl Engine {
     pub fn new(topology: Topology) -> Self {
         Self {
             topology,
+            windows: Vec::new(),
             latest: BTreeMap::new(),
             fabric: Vec::new(),
             open: BTreeMap::new(),
+            opened_at: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -110,9 +128,21 @@ impl Engine {
         self.open.values()
     }
 
-    /// Güncel durumdan olay kümesini hesapla; öncekine göre farkı döndür.
+    pub fn set_maintenance(&mut self, windows: Vec<Window>) {
+        self.windows = windows;
+    }
+
+    /// [`Self::evaluate_at`], bakım pencereleri için şu anki duvar saatiyle.
     pub fn evaluate(&mut self, now: Instant) -> Vec<Change> {
-        let mut current = self.localize(now);
+        let unix_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        self.evaluate_at(now, unix_s)
+    }
+
+    /// Güncel durumdan olay kümesini hesapla; öncekine göre farkı döndür.
+    pub fn evaluate_at(&mut self, now: Instant, unix_s: i64) -> Vec<Change> {
+        let mut current = self.localize(Clock { now, unix_s });
         let mut changes = Vec::new();
 
         let gone: Vec<Key> = self
@@ -122,17 +152,26 @@ impl Engine {
             .cloned()
             .collect();
         for key in gone {
+            self.opened_at.remove(&key);
             if let Some(incident) = self.open.remove(&key) {
                 changes.push(Change::Resolved(incident));
             }
         }
         for (key, mut incident) in std::mem::take(&mut current) {
+            // Fabric olayları (UDP syslog) taklit edilebilir: açılışından
+            // FABRIC_WINDOW sonra olay artık fabric ile susturulamaz.
+            let opened = *self.opened_at.entry(key.clone()).or_insert(now);
+            if now.saturating_duration_since(opened) >= FABRIC_WINDOW {
+                incident.fabric_explained = false;
+                incident.suppressed = incident.maintenance.is_some();
+            }
             match self.open.get(&key) {
                 Some(old) => {
                     incident.id = old.id;
                     let material = old.affected != incident.affected
                         || old.worst_state != incident.worst_state
-                        || old.suppressed != incident.suppressed;
+                        || old.suppressed != incident.suppressed
+                        || old.maintenance != incident.maintenance;
                     self.open.insert(key, incident.clone());
                     if material {
                         changes.push(Change::Updated(incident));
@@ -149,15 +188,20 @@ impl Engine {
         changes
     }
 
-    fn switch_of(&self, node: &str, leg: &str) -> Option<&str> {
-        let n = self.topology.nodes.iter().find(|n| n.id == node)?;
-        match leg {
-            "B" => n.leg_b.as_deref(),
-            _ => n.leg_a.as_deref(),
-        }
+    /// Etkilenen her node/bacağı kapsayan ilk etkin pencere.
+    fn covering_window(&self, affected: &[NodeLeg], unix_s: i64) -> Option<String> {
+        let covers_all = |w: &&Window| {
+            !affected.is_empty() && affected.iter().all(|(n, l)| w.covers(&self.topology, n, l))
+        };
+        self.windows
+            .iter()
+            .filter(|w| w.active(unix_s))
+            .find(covers_all)
+            .map(|w| w.name().to_owned())
     }
 
-    fn localize(&self, now: Instant) -> BTreeMap<Key, Incident> {
+    fn localize(&self, clock: Clock) -> BTreeMap<Key, Incident> {
+        let now = clock.now;
         let mut all = BTreeSet::<NodeLeg>::new();
         let mut bad = BTreeMap::<NodeLeg, &HealthEvent>::new();
         let mut silent = BTreeSet::<NodeLeg>::new();
@@ -188,7 +232,7 @@ impl Engine {
                 &[(node.clone(), leg)],
                 vec![text],
                 &bad,
-                now,
+                clock,
             );
         }
 
@@ -209,7 +253,7 @@ impl Engine {
                 location: "tesis".into(),
                 probability: if gm_changed { 0.95 } else { 0.8 },
             };
-            self.add(&mut found, suspect, &affected, Vec::new(), &bad, now);
+            self.add(&mut found, suspect, &affected, Vec::new(), &bad, clock);
             return found;
         }
 
@@ -223,7 +267,7 @@ impl Engine {
                     location: format!("ağ {leg}"),
                     probability: 0.85,
                 };
-                self.add(&mut found, suspect, &on_leg, Vec::new(), &bad, now);
+                self.add(&mut found, suspect, &on_leg, Vec::new(), &bad, clock);
                 unexplained.retain(|x| !on_leg.contains(x));
             }
         }
@@ -238,7 +282,8 @@ impl Engine {
                 let under: Vec<NodeLeg> = all
                     .iter()
                     .filter(|(n, l)| {
-                        self.switch_of(n, l)
+                        self.topology
+                            .switch_of(n, l)
                             .is_some_and(|sw| self.topology.path_to_root(sw).contains(&s.id))
                     })
                     .cloned()
@@ -261,7 +306,7 @@ impl Engine {
                     location: switch.to_owned(),
                     probability: 0.8,
                 };
-                self.add(&mut found, suspect, &under, Vec::new(), &bad, now);
+                self.add(&mut found, suspect, &under, Vec::new(), &bad, clock);
                 unexplained.retain(|x| !under.contains(x));
             }
         }
@@ -273,7 +318,7 @@ impl Engine {
                 location: format!("{node}/{leg}"),
                 probability: 0.7,
             };
-            self.add(&mut found, suspect, &[(node, leg)], Vec::new(), &bad, now);
+            self.add(&mut found, suspect, &[(node, leg)], Vec::new(), &bad, clock);
         }
         found
     }
@@ -295,7 +340,8 @@ impl Engine {
             && self.fabric.iter().any(|(f, at)| {
                 now.saturating_duration_since(*at) < FABRIC_WINDOW
                     && affected.iter().any(|(n, l)| {
-                        self.switch_of(n, l)
+                        self.topology
+                            .switch_of(n, l)
                             .is_some_and(|sw| self.topology.path_to_root(sw).contains(&f.switch))
                     })
             })
@@ -308,7 +354,7 @@ impl Engine {
         affected: &[NodeLeg],
         mut evidence: Vec<String>,
         bad: &BTreeMap<NodeLeg, &HealthEvent>,
-        now: Instant,
+        clock: Clock,
     ) {
         let events: Vec<&HealthEvent> = affected
             .iter()
@@ -325,6 +371,8 @@ impl Engine {
                 e.confidence
             ));
         }
+        let fabric_explained = self.explained_by_fabric(affected, &events, clock.now);
+        let maintenance = self.covering_window(affected, clock.unix_s);
         let incident = Incident {
             id: 0,
             affected: affected.iter().map(|(n, l)| format!("{n}/{l}")).collect(),
@@ -334,7 +382,9 @@ impl Engine {
                 .max()
                 .unwrap_or(HealthState::Degraded),
             min_confidence: events.iter().map(|e| e.confidence).fold(1.0, f64::min),
-            suppressed: self.explained_by_fabric(affected, &events, now),
+            suppressed: fabric_explained || maintenance.is_some(),
+            fabric_explained,
+            maintenance,
             evidence,
             suspect,
         };
