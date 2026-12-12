@@ -22,6 +22,7 @@ libc = "0.2"
 nix = { version = "0.29", features = ["net", "socket", "time", "ioctl"] }
 metrics = "0.23"
 metrics-exporter-prometheus = "0.15"
+metrics-util = { version = "0.17", default-features = false }
 libbpf-rs = "0.24"
 
 # NOT: libbpf-rs (ve transitively libbpf-sys) Windows host'ta build-script
@@ -31,5 +32,6 @@ libbpf-rs = "0.24"
 
 [build-dependencies]
 libbpf-cargo = "0.24"
+sha2 = "0.10"
 
 # [profile.*] workspace kökünde (../Cargo.toml) — burada tanımlanırsa cargo yok sayar.

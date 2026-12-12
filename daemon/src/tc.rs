@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -196,6 +196,24 @@ impl Probe {
             on_event(ev);
         }
         Ok(())
+    }
+
+    /// Yüklenen programın çekirdek kimliği ve etiketi (16 onaltılık karakter).
+    /// Alınamazsa uyarılır; ajan çalışmaya devam eder.
+    pub fn prog_info(&self) -> Option<(u32, String)> {
+        let fd = self.skel.progs.gc_ingress.as_fd().as_raw_fd();
+        // SAFETY: `bpf_prog_info` düz bir C yapısıdır; sıfır geçerli bir değerdir.
+        let mut info: libbpf_rs::libbpf_sys::bpf_prog_info = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of_val(&info) as u32;
+        // SAFETY: `fd` skeleton yaşadıkça açık; `info`/`len` geçerli ve `len`
+        // yapının gerçek boyutu.
+        let rc = unsafe { libbpf_rs::libbpf_sys::bpf_prog_get_info_by_fd(fd, &mut info, &mut len) };
+        if rc != 0 {
+            tracing::warn!("eBPF program bilgisi alınamadı (rc={rc})");
+            return None;
+        }
+        let tag = info.tag.iter().map(|b| format!("{b:02x}")).collect();
+        Some((info.id, tag))
     }
 
     pub fn detach(mut self) {

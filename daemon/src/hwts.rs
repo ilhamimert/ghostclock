@@ -3,13 +3,19 @@
 //!
 //! Neden ayrı bir soket: TC BPF `skb->hwtstamps`'e erişemez. Burada PTP event
 //! portuna (319) kendi UDP soketimizi açıp multicast grubuna (224.0.1.129)
-//! katılıyoruz, `SO_TIMESTAMPING` ile RX zaman damgasını (`SCM_TIMESTAMPING`
+//! bağlanıyor ve katılıyoruz, `SO_TIMESTAMPING` ile RX zaman damgasını (`SCM_TIMESTAMPING`
 //! ancillary/control mesajı) `recvmsg()`'den okuyoruz. Bu, eBPF'in gördüğü
 //! AYNI Sync paketinin bizim kendi NIC/kernelimizdeki gerçek varış anıdır (t2).
 //!
 //! Donanım NIC yoksa (ör. WSL2 sanal arayüz) `SOF_TIMESTAMPING_RX_HARDWARE`
 //! sessizce boş kalır, `SOF_TIMESTAMPING_SOFTWARE` devreye girer — kod AYNI,
 //! yalnız hangi zaman kaynağının dolu geldiği farklı (bkz `TimestampSource`).
+//!
+//! GÜVENLİK: soket `INADDR_ANY`'ye DEĞİL grup adresine bağlanır. Linux unicast
+//! bir datagramı aynı porttaki soketlerden yalnız BİRİNE verir; joker adresli
+//! bir dinleyici üretim ptp4l'in unicast Sync/Delay_Req paketlerini çalabilir
+//! (gözlemlendi). Bunun bedeli bilinçlidir: unicast Sync alınmaz, yani unicast
+//! kipinde Tier 1 ölçümü yoktur.
 //!
 //! Rust std bu düzeyde soket kontrolü (raw `SO_TIMESTAMPING` + cmsg parse)
 //! sunmuyor; bilerek `libc` ile ham syscall kullanılıyor (yaygın pattern —
@@ -118,7 +124,7 @@ impl HwTimestamper {
             let mut addr: libc::sockaddr_in = std::mem::zeroed();
             addr.sin_family = libc::AF_INET as libc::sa_family_t;
             addr.sin_port = PTP_EVENT_PORT.to_be();
-            addr.sin_addr.s_addr = libc::INADDR_ANY;
+            addr.sin_addr.s_addr = u32::from_be_bytes(PTP_MCAST_GROUP).to_be();
             if libc::bind(
                 fd,
                 &addr as *const _ as *const libc::sockaddr,
@@ -127,7 +133,7 @@ impl HwTimestamper {
             {
                 let e = std::io::Error::last_os_error();
                 libc::close(fd);
-                bail!("bind(:{PTP_EVENT_PORT}): {e}");
+                bail!("bind(224.0.1.129:{PTP_EVENT_PORT}): {e}");
             }
 
             let ifindex = match nix::net::if_::if_nametoindex(iface) {

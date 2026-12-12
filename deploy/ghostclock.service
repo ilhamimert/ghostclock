@@ -3,10 +3,11 @@
 #
 # Privilege modeli (mimari §4.2): root DEĞİL. Yalnız gereken yetenekler.
 # CAP_NET_BIND_SERVICE: Tier 1 soketi PTP event portu 319'u (<1024) açar.
+# phc2sys izlemesi (`phc = "/dev/ptpN"`) için ayrıca udev kuralı gerekir:
+# deploy/99-ghostclock-ptp.rules (/dev/ptp* varsayılan olarak yalnız root'a açık).
 
 [Unit]
 Description=GhostClock — ST 2110 PTP timing fault probe (passive)
-Documentation=file:/opt/ghostclock/ghostclock-mimari-v2.md
 After=network-online.target ptp4l.service
 Wants=network-online.target
 
@@ -32,13 +33,19 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/run
+# /var/lib/ghostclock: ham örnekler ve kayan kalibrasyon durumu. Örnekleri başka
+# bir toplayıcı okuyacaksa kullanıcısını `ghostclock` grubuna ekle.
+StateDirectory=ghostclock
+StateDirectoryMode=0750
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no
-SystemCallFilter=@system-service @bpf
+# `bpf` hiçbir systemd grubunda @system-service ile gelmez ve "@bpf" diye bir grup
+# yoktur (yok sayılır): sistem çağrısı adıyla eklenmeli.
+SystemCallFilter=@system-service bpf
 SystemCallArchitectures=native
-UMask=0077
+UMask=0027
 
 # BPF için bpffs
 BindPaths=/sys/fs/bpf

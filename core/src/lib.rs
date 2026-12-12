@@ -13,6 +13,7 @@
 pub mod abi;
 pub mod baseline;
 pub mod calibrate;
+pub mod clock_guard;
 pub mod config;
 pub mod event;
 pub mod fuse;

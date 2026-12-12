@@ -103,6 +103,8 @@ pub struct SampleLog {
     retention_hours: u64,
     /// (Unix saat numarası, açık dosya)
     current: Option<(i64, BufWriter<File>)>,
+    /// Saat güvenilmezken eski dosyalar silinmez (bkz `clock_guard`).
+    prune_hold: bool,
 }
 
 impl SampleLog {
@@ -113,7 +115,20 @@ impl SampleLog {
             dir: dir.to_owned(),
             retention_hours,
             current: None,
+            prune_hold: false,
         })
+    }
+
+    pub fn set_prune_hold(&mut self, hold: bool) {
+        self.prune_hold = hold;
+    }
+
+    /// Bu zamana göre saklama süresi mevcut dosyaların TÜMÜNÜ silecek mi?
+    /// Ajan kapalıyken saat sıçramış olabilir; çağıran o durumda silmeyi durdurur.
+    pub fn would_discard_all(&self, ts_unix_ms: u64) -> Result<bool> {
+        let oldest_kept = self.oldest_kept((ts_unix_ms / MS_PER_HOUR) as i64);
+        let newest = self.files()?.into_iter().map(|(hour, _)| hour).max();
+        Ok(newest.is_some_and(|h| h < oldest_kept))
     }
 
     /// Bir satır ekler; saat değiştiyse dosyayı döndürür ve eskileri siler.
@@ -125,7 +140,9 @@ impl SampleLog {
         let mut pruned = Ok(());
         if !matches!(&self.current, Some((h, _)) if *h == hour) {
             self.rotate(hour)?;
-            pruned = self.prune(hour);
+            if !self.prune_hold {
+                pruned = self.prune(hour);
+            }
         }
         let (_, file) = self.current.as_mut().context("örnek dosyası açık değil")?;
         file.write_all(&line).context("örnek yazılamadı")?;
@@ -154,18 +171,30 @@ impl SampleLog {
     }
 
     fn prune(&self, now_hour: i64) -> Result<()> {
+        let oldest_kept = self.oldest_kept(now_hour);
+        for (_, path) in self.files()?.iter().filter(|(h, _)| *h < oldest_kept) {
+            remove_if_present(path)?;
+        }
+        Ok(())
+    }
+
+    fn oldest_kept(&self, now_hour: i64) -> i64 {
         let keep = i64::try_from(self.retention_hours).unwrap_or(i64::MAX);
-        let oldest_kept = now_hour.saturating_sub(keep);
+        now_hour.saturating_sub(keep)
+    }
+
+    /// Dizindeki örnek dosyaları: (saat numarası, yol).
+    fn files(&self) -> Result<Vec<(i64, PathBuf)>> {
         let unreadable = || format!("örnek dizini okunamadı: {}", self.dir.display());
+        let mut files = Vec::new();
         for entry in fs::read_dir(&self.dir).with_context(unreadable)? {
             let entry = entry.with_context(unreadable)?;
             let name = entry.file_name();
-            let hour = name.to_str().and_then(parse_file_name);
-            if hour.is_some_and(|h| h < oldest_kept) {
-                remove_if_present(&entry.path())?;
+            if let Some(hour) = name.to_str().and_then(parse_file_name) {
+                files.push((hour, entry.path()));
             }
         }
-        Ok(())
+        Ok(files)
     }
 }
 
@@ -346,6 +375,32 @@ mod tests {
         }
         let text = fs::read_to_string(dir.0.join(file_name(0))).unwrap();
         assert_eq!(text.lines().count(), 2);
+    }
+
+    #[test]
+    fn prune_hold_keeps_old_files_across_a_clock_jump() {
+        let dir = TempDir::new("hold");
+        let mut log = SampleLog::open(&dir.0, 1).unwrap();
+        log.append(10 * HOUR_MS, &sample()).unwrap();
+        log.set_prune_hold(true);
+        // Saat 1000 saat ileri sıçradı: eski dosya durmalı.
+        log.append(1010 * HOUR_MS, &sample()).unwrap();
+        assert_eq!(dir.names(), [file_name(10), file_name(1010)]);
+        // Saat geri döndü, koruma kalktı: silme kaldığı yerden sürer.
+        log.set_prune_hold(false);
+        log.append(12 * HOUR_MS, &sample()).unwrap();
+        assert_eq!(dir.names(), [file_name(12), file_name(1010)]);
+    }
+
+    #[test]
+    fn detects_a_time_that_would_discard_every_stored_file() {
+        let dir = TempDir::new("discard");
+        let mut log = SampleLog::open(&dir.0, 24).unwrap();
+        fs::write(dir.0.join("foo.txt"), "x").unwrap();
+        assert!(!log.would_discard_all(1000 * HOUR_MS).unwrap());
+        log.append(10 * HOUR_MS, &sample()).unwrap();
+        assert!(!log.would_discard_all(34 * HOUR_MS).unwrap());
+        assert!(log.would_discard_all(35 * HOUR_MS).unwrap());
     }
 
     #[test]

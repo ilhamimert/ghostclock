@@ -14,6 +14,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 IFACE="${1:-veth-fw}"
+FAILED=0
 
 cleanup() {
 	sudo kill "$GC_PID" 2>/dev/null
@@ -32,7 +33,7 @@ sudo ip link set "${IFACE}-peer" up 2>/dev/null
 
 sudo pkill -f "ptp4l -i $IFACE" 2>/dev/null
 sleep 1
-sudo ptp4l -i "$IFACE" -S -m -l 6 > /tmp/gc-tier0-gm.log 2>&1 &
+sudo ptp4l -i "$IFACE" -S --free_running 1 -m -l 6 > /tmp/gc-tier0-gm.log 2>&1 &
 sleep 3
 
 BPFTOOL=""
@@ -87,4 +88,23 @@ if [[ -n "$CONF" && "$CONF" -lt 100000 ]]; then
 	echo "  [OK] offset_confidence_ns=$CONF (küçük) — Tier 0 GERÇEKTEN veri veriyor"
 else
 	echo "  [FAIL] offset_confidence_ns=$CONF — Tier 0 bağlanamamış görünüyor (bkz /tmp/gc-tier0.log)"
+	FAILED=1
 fi
+
+# PORT_STATS_NP / PORT_SERVICE_STATS_NP sayaçları (salt-okunur UDS üzerinden).
+sleep 3
+METRICS=$(curl -s http://127.0.0.1:9977/metrics)
+TXSYNC=$(grep '^ghostclock_ptp4l_tx_msgs_total' <<<"$METRICS" | grep 'msg_type="sync"' | awk '{print $NF}')
+if ((${TXSYNC:-0} > 0)); then
+	echo "  [OK] ptp4l tx sync sayacı=$TXSYNC"
+else
+	echo "  [FAIL] ghostclock_ptp4l_tx_msgs_total{msg_type=\"sync\"}=${TXSYNC:-yok}"
+	FAILED=1
+fi
+if grep '^ghostclock_ptp4l_timeouts_total' <<<"$METRICS"; then
+	echo "  [OK] ptp4l zaman aşımı sayaçları dışa aktarılıyor"
+else
+	echo "  [FAIL] ghostclock_ptp4l_timeouts_total yok"
+	FAILED=1
+fi
+exit "$FAILED"

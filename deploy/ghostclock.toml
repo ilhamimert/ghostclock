@@ -13,7 +13,7 @@ mode        = "observe"          # observe | advisory   (MVP: observe)
 name = "ens1f0"
 leg  = "a"
 try_xdp_metadata = false         # XDP-metadata yolu uygulanmadı; true ise uyarılıp yok sayılır
-# phc = "/dev/ptp0"              # phc2sys izleme: bu arayüzün PHC aygıtı
+# phc = "/dev/ptp0"              # phc2sys izleme: bu arayüzün PHC aygıtı (udev kuralı gerekir)
 
 [[interfaces]]
 name = "ens1f1"
@@ -78,7 +78,8 @@ prometheus_listen = "0.0.0.0:9975"
 [storage]
 enabled         = false
 dir             = "/var/lib/ghostclock/samples"
-retention_hours = 168            # bundan eski dosyalar silinir
+retention_hours = 168            # bundan eski dosyalar silinir; duvar saati
+                                 # sıçrarsa silme (ve aşağıdaki pencere) durur
 rtp             = true           # RTP akış pencereleri de yazılsın
 
 # --- kayan pencereli yeniden kalibrasyon — varsayılan kapalı ---

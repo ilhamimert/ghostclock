@@ -96,10 +96,12 @@ impl IfaceSources {
         }
     }
 
+    pub fn tier0_snapshot(&self) -> Option<&Ptp4lSnapshot> {
+        self.tier0.as_ref().and_then(|s| s.snapshot.as_ref())
+    }
+
     pub fn mean_path_delay_ns(&self) -> f64 {
-        self.tier0
-            .as_ref()
-            .and_then(|s| s.snapshot.as_ref())
+        self.tier0_snapshot()
             .and_then(|s| s.current)
             .map_or(0.0, |c| c.mean_path_delay_ns)
     }

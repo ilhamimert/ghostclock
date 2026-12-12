@@ -46,6 +46,9 @@ pub struct DayHist {
 pub struct RollingQuantile {
     max_days: u32,
     days: VecDeque<DayHist>,
+    /// Saat güvenilmezken gün açılmaz ve atılmaz (bkz `clock_guard`).
+    #[serde(skip)]
+    eviction_hold: bool,
 }
 
 impl RollingQuantile {
@@ -53,12 +56,30 @@ impl RollingQuantile {
         Self {
             max_days: max_days.max(1),
             days: VecDeque::new(),
+            eviction_hold: false,
         }
     }
 
+    pub fn set_eviction_hold(&mut self, hold: bool) {
+        self.eviction_hold = hold;
+    }
+
+    /// Kaydedilmiş pencere bu zamanla tutarlı mı? En yeni gün pencerenin
+    /// tamamını attıracak kadar eski ya da (bir günden fazla) gelecekteyse
+    /// değildir: saat ajan kapalıyken veya kayıt sırasında sıçramıştır.
+    pub fn fits_clock(&self, unix_s: i64) -> bool {
+        let today = unix_s.div_euclid(SECS_PER_DAY);
+        let oldest_kept = today.saturating_sub(i64::from(self.max_days) - 1);
+        self.days.back().map_or(true, |d| {
+            (oldest_kept..=today.saturating_add(1)).contains(&d.day)
+        })
+    }
+
     /// Saat geri atlarsa örnek mevcut güne eklenir; o gün yoksa yok sayılır.
+    /// `eviction_hold` açıkken örnek zamana bakılmadan en yeni güne yazılır.
     pub fn push(&mut self, abs_offset_ns: u64, unix_s: i64) {
-        let day = unix_s.div_euclid(SECS_PER_DAY);
+        let newest = self.days.back().filter(|_| self.eviction_hold);
+        let day = newest.map_or_else(|| unix_s.div_euclid(SECS_PER_DAY), |d| d.day);
         if self.days.back().map_or(true, |last| day > last.day) {
             self.days.push_back(DayHist {
                 day,
@@ -238,6 +259,36 @@ mod tests {
         r.push(1, 6 * DAY);
         r.push(1, DAY);
         assert_eq!(r.count(), 3);
+    }
+
+    #[test]
+    fn eviction_hold_keeps_the_histogram_across_a_clock_jump() {
+        let mut r = RollingQuantile::new(2);
+        r.push(1, 5 * DAY);
+        r.set_eviction_hold(true);
+        r.push(1, 500 * DAY);
+        r.push(1, DAY);
+        assert_eq!(r.count(), 3);
+        // Gelecek tarihli gün kovası oluşmaz: koruma kalkınca veri silinmez.
+        r.set_eviction_hold(false);
+        r.push(1, 6 * DAY);
+        assert_eq!(r.count(), 4);
+        let mut empty = RollingQuantile::new(2);
+        empty.set_eviction_hold(true);
+        empty.push(1, 0);
+        assert_eq!(empty.count(), 1);
+    }
+
+    #[test]
+    fn stored_window_must_fit_the_current_clock() {
+        let mut r = RollingQuantile::new(30);
+        assert!(r.fits_clock(1000 * DAY));
+        r.push(1, 100 * DAY);
+        assert!(r.fits_clock(129 * DAY));
+        assert!(!r.fits_clock(130 * DAY));
+        // Gelecek tarihli kayıt: saat o sırada ileri sıçramış demektir.
+        assert!(r.fits_clock(99 * DAY));
+        assert!(!r.fits_clock(98 * DAY));
     }
 
     #[test]

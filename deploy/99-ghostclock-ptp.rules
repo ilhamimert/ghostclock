@@ -1,0 +1,5 @@
+# GhostClock — phc2sys izlemesi için PHC aygıtlarına grup okuma izni.
+# Kur: /etc/udev/rules.d/99-ghostclock-ptp.rules
+#      udevadm control --reload && udevadm trigger --subsystem-match=ptp
+# Okuma izni `clock_gettime` için yeterlidir; ajan saati ayarlayamaz.
+SUBSYSTEM=="ptp", GROUP="ghostclock", MODE="0640"

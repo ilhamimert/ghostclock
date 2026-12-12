@@ -11,7 +11,7 @@
 //!   - alt skorlar + toplam `health` (0..100) + `confidence` (0..1)
 //!   - `state::Inputs`  (durum makinesine)
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::abi::{GcPtpEvent, PortIdentity, GC_PTP_ANNOUNCE, GC_PTP_FOLLOW_UP, GC_PTP_SYNC};
 use crate::baseline::{Cusum, CusumState, Ewma, RunningMad};
@@ -23,6 +23,9 @@ use crate::sync_correlate::SyncCorrelator;
 
 /// Announce flagField `timeTraceable` biti.
 const PTP_FLAG_TIME_TRACEABLE: u16 = 0x0010;
+
+/// ptp4l zaman aşımı sayacı arttıktan sonra doğrulamanın tutulduğu süre.
+const PTP4L_TIMEOUT_HOLD: Duration = Duration::from_secs(10);
 
 /// Ağırlıklar — mimari §6.1 (tasarım başlangıcı; kalibrasyonla değişir).
 mod w {
@@ -100,6 +103,10 @@ pub struct HealthEngine {
     last_t2_ingress: Option<i64>,
     last_cusum: CusumState,
 
+    // ptp4l'in (announce, sync) zaman aşımı sayaçları ve son artış anı.
+    last_service: Option<(u64, u64)>,
+    ptp4l_timeout_at: Option<Instant>,
+
     gm: GmTracker,
     msg: MsgHealth,
 
@@ -123,6 +130,8 @@ impl HealthEngine {
             last_t0_ingress: None,
             last_t2_ingress: None,
             last_cusum: CusumState::Ok,
+            last_service: None,
+            ptp4l_timeout_at: None,
             gm: GmTracker::new(),
             msg: MsgHealth::new(),
             sync_correlator: SyncCorrelator::new(),
@@ -185,6 +194,7 @@ impl HealthEngine {
     pub fn tick(&mut self, input: TickInput<'_>) -> (FusedOutput, Inputs) {
         let m = self.measure(&input);
         self.observe_parent(input.tier0, input.now);
+        self.observe_service_stats(input.tier0, input.now);
         let gm = self.gm_view(input.now);
         let servo = ServoState::read(input.tier0, gm.clock_class);
         let sub = self.sub_scores(&m, &gm, &servo, input.rtp_degraded, input.now);
@@ -212,12 +222,31 @@ impl HealthEngine {
             gm_priority_changed: gm.priority_changed,
             gm_quality_degraded: gm.quality_degraded,
             rtp_path_degraded: input.rtp_degraded,
-            ptp_timeout: self.msg.timed_out(input.now),
+            ptp_timeout: self.msg.timed_out(input.now) || self.ptp4l_timed_out(input.now),
             tier_disagreement_ns: m.tier_disagreement_ns,
             confidence: m.confidence,
         };
 
         (out, inputs)
+    }
+
+    /// Announce/Sync zaman aşımı sayaçlarındaki ARTIŞ kanıttır. İlk gözlem yalnız
+    /// tabandır; sayacın küçülmesi (ptp4l yeniden başladı) artış sayılmaz.
+    fn observe_service_stats(&mut self, tier0: Option<&Ptp4lSnapshot>, now: Instant) {
+        let Some(s) = tier0.and_then(|s| s.service_stats) else {
+            return;
+        };
+        let current = (s.announce_timeout, s.sync_timeout);
+        if let Some((announce, sync)) = self.last_service.replace(current) {
+            if current.0.saturating_sub(announce) > 0 || current.1.saturating_sub(sync) > 0 {
+                self.ptp4l_timeout_at = Some(now);
+            }
+        }
+    }
+
+    fn ptp4l_timed_out(&self, now: Instant) -> bool {
+        self.ptp4l_timeout_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= PTP4L_TIMEOUT_HOLD)
     }
 
     /// Ölçümleri birleştirir ve baseline detektörlerini besler.
@@ -511,7 +540,7 @@ fn gm_class_score(class: u8, identity_changed: bool, quality_degraded: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ptp4l::{CurrentDs, TimeStatusNp};
+    use crate::ptp4l::{CurrentDs, PortServiceStatsNp, TimeStatusNp};
     use crate::test_util::ptp_event;
     use std::time::Duration;
 
@@ -626,6 +655,40 @@ mod tests {
         let (out, inputs) = tick(&mut e, &s, Instant::now());
         assert!(inputs.gm_quality_degraded);
         assert_eq!(out.sub.gm_stability, 0.6);
+    }
+
+    fn service(announce: u64, sync: u64) -> Ptp4lSnapshot {
+        Ptp4lSnapshot {
+            service_stats: Some(PortServiceStatsNp {
+                announce_timeout: announce,
+                sync_timeout: sync,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ptp4l_timeout_counter_increase_is_held_then_expires() {
+        let mut e = HealthEngine::new(1_000);
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        // İlk gözlem yalnız taban: sayaç büyük olsa da zaman aşımı sayılmaz.
+        assert!(!tick(&mut e, &service(3, 4), at(0)).1.ptp_timeout);
+        assert!(tick(&mut e, &service(3, 5), at(1)).1.ptp_timeout);
+        assert!(tick(&mut e, &service(3, 5), at(11)).1.ptp_timeout);
+        assert!(!tick(&mut e, &service(3, 5), at(12)).1.ptp_timeout);
+        assert!(tick(&mut e, &service(4, 5), at(13)).1.ptp_timeout);
+    }
+
+    #[test]
+    fn ptp4l_counter_reset_is_not_a_timeout() {
+        let mut e = HealthEngine::new(1_000);
+        let now = Instant::now();
+        tick(&mut e, &service(7, 9), now);
+        assert!(!tick(&mut e, &service(0, 0), now).1.ptp_timeout);
+        assert!(!tick(&mut e, &Ptp4lSnapshot::default(), now).1.ptp_timeout);
+        assert!(tick(&mut e, &service(1, 0), now).1.ptp_timeout);
     }
 
     #[test]
