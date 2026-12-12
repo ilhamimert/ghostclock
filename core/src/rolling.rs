@@ -70,9 +70,9 @@ impl RollingQuantile {
     pub fn fits_clock(&self, unix_s: i64) -> bool {
         let today = unix_s.div_euclid(SECS_PER_DAY);
         let oldest_kept = today.saturating_sub(i64::from(self.max_days) - 1);
-        self.days.back().map_or(true, |d| {
-            (oldest_kept..=today.saturating_add(1)).contains(&d.day)
-        })
+        self.days
+            .back()
+            .is_none_or(|d| (oldest_kept..=today.saturating_add(1)).contains(&d.day))
     }
 
     /// Saat geri atlarsa örnek mevcut güne eklenir; o gün yoksa yok sayılır.
@@ -80,7 +80,7 @@ impl RollingQuantile {
     pub fn push(&mut self, abs_offset_ns: u64, unix_s: i64) {
         let newest = self.days.back().filter(|_| self.eviction_hold);
         let day = newest.map_or_else(|| unix_s.div_euclid(SECS_PER_DAY), |d| d.day);
-        if self.days.back().map_or(true, |last| day > last.day) {
+        if self.days.back().is_none_or(|last| day > last.day) {
             self.days.push_back(DayHist {
                 day,
                 counts: vec![0; BUCKETS],
