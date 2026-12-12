@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::Leg;
 use crate::state::HealthState;
 
+/// Eksik alan `false` sayılır: eski sürüm göndericiler de ayrıştırılır.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Signals {
     pub rtp_degraded: bool,
     pub path_delay_anomaly: bool,
@@ -14,6 +16,7 @@ pub struct Signals {
     pub servo_unlocked: bool,
     pub ptp_timeout: bool,
     pub pdv_trend_up: bool,
+    pub gm_quality_degraded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,4 +34,15 @@ pub struct HealthEvent {
     pub signals: Signals,
     #[serde(default)]
     pub evidence: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signals_from_older_senders_still_parse() {
+        let s: Signals = serde_json::from_str(r#"{"rtp_degraded":true}"#).unwrap();
+        assert!(s.rtp_degraded && !s.gm_quality_degraded);
+    }
 }

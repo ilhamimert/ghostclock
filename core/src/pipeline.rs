@@ -9,6 +9,7 @@ use crate::event::{HealthEvent, Signals};
 use crate::fuse::{FusedOutput, HealthEngine, TickInput};
 use crate::ptp4l::Ptp4lSnapshot;
 use crate::rtp::RtpWindow;
+use crate::sample_log::TelemetrySample;
 use crate::state::{Inputs, StateMachine, Transition};
 use crate::sync_correlate::correction_ns;
 
@@ -97,6 +98,20 @@ impl LegPipeline {
         self.machine.state()
     }
 
+    pub fn thresholds(&self) -> &Thresholds {
+        &self.thresholds
+    }
+
+    /// Yeniden kalibrasyon sonucu offset eşiklerini uygular. Sağlık skorunun
+    /// spec zemini (`HealthEngine`) yapılandırmadaki değerde kalır.
+    pub fn set_offset_thresholds(&mut self, suspect: i64, degraded: i64, critical: i64) {
+        self.thresholds.suspect_offset_ns = suspect;
+        self.thresholds.degraded_offset_ns = degraded;
+        self.thresholds.critical_offset_ns = critical;
+        self.machine
+            .set_offset_thresholds(suspect, degraded, critical);
+    }
+
     /// Dönüş: `HealthEngine::on_ptp_event` ile aynı (Tier 1 eşleştirmesi için).
     pub fn on_ptp(&mut self, ev: &GcPtpEvent) -> Option<(PortIdentity, u16, i64)> {
         if ev.msg_type == GC_PTP_SYNC || ev.msg_type == GC_PTP_FOLLOW_UP {
@@ -177,6 +192,33 @@ impl LegPipeline {
         }
     }
 
+    /// Ham örnek kaydı için anlık ölçüm (bkz `sample_log`).
+    pub fn telemetry_sample(
+        &self,
+        node_id: &str,
+        report: &Report,
+        ts_unix_ms: u64,
+    ) -> TelemetrySample {
+        let gm = self.engine.gm().current();
+        TelemetrySample {
+            ts_unix_ms,
+            node_id: node_id.to_owned(),
+            iface: self.iface.clone(),
+            leg: self.leg,
+            state: self.machine.state(),
+            health: report.out.health,
+            confidence: report.out.confidence,
+            offset_ns: report.out.offset_ns,
+            offset_conf_ns: report.out.offset_conf_ns,
+            mean_path_delay_ns: report.out.mean_path_delay_ns,
+            sync_pdv_ns: report.sync_pdv_ns,
+            correction_field_ns: self.last_correction_ns,
+            tier_disagreement_ns: report.inputs.tier_disagreement_ns,
+            gm_identity: gm.map(|g| format!("{:016x}", g.identity)),
+            gm_clock_class: gm.map(|g| g.clock_class),
+        }
+    }
+
     pub fn health_event(&self, node_id: &str, report: &Report, ts_unix_ms: u64) -> HealthEvent {
         let i = &report.inputs;
         HealthEvent {
@@ -197,6 +239,7 @@ impl LegPipeline {
                 servo_unlocked: i.servo_unlocked,
                 ptp_timeout: i.ptp_timeout,
                 pdv_trend_up: i.pdv_trend_up,
+                gm_quality_degraded: i.gm_quality_degraded,
             },
             evidence: report
                 .transition
@@ -211,6 +254,7 @@ impl LegPipeline {
 mod tests {
     use super::*;
     use crate::abi::GC_ESS_AUDIO;
+    use crate::ptp4l::{ParentDs, TimeStatusNp};
     use crate::state::HealthState;
     use std::time::Duration;
 
@@ -277,5 +321,70 @@ mod tests {
         let r = p.tick(None, None, Instant::now());
         assert_eq!(r.out.confidence, 0.0);
         assert_eq!(p.state(), HealthState::Healthy);
+    }
+
+    #[test]
+    fn telemetry_sample_mirrors_the_report() {
+        let mut p = pipeline();
+        let snap = Ptp4lSnapshot {
+            time_status: Some(TimeStatusNp {
+                master_offset_ns: 42,
+                ingress_time_ns: 1,
+                ..Default::default()
+            }),
+            parent: Some(ParentDs {
+                gm_identity: 0xAB,
+                gm_clock_class: 6,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let report = p.tick(Some(&snap), None, Instant::now());
+        let s = p.telemetry_sample("node-1", &report, 1234);
+        assert_eq!(
+            (s.ts_unix_ms, s.node_id.as_str(), s.iface.as_str()),
+            (1234, "node-1", "eth0")
+        );
+        assert_eq!(
+            (s.leg, s.state, s.offset_ns),
+            (Leg::A, HealthState::Healthy, 42)
+        );
+        assert_eq!(s.offset_conf_ns, report.out.offset_conf_ns);
+        assert_eq!(s.gm_identity.as_deref(), Some("00000000000000ab"));
+        assert_eq!(s.gm_clock_class, Some(6));
+        assert_eq!(s.sync_pdv_ns, None);
+    }
+
+    #[test]
+    fn replaced_offset_thresholds_change_the_outcome() {
+        let snap = |n| Ptp4lSnapshot {
+            time_status: Some(TimeStatusNp {
+                master_offset_ns: 1_500,
+                ingress_time_ns: n,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let mut p = pipeline();
+        p.set_offset_thresholds(2_000, 4_000, 8_000);
+        assert_eq!(p.thresholds().degraded_offset_ns, 4_000);
+        for n in 0..3 {
+            p.tick(
+                Some(&snap(n)),
+                None,
+                t0 + Duration::from_millis(500 * n as u64),
+            );
+        }
+        assert_eq!(p.state(), HealthState::Healthy);
+        p.set_offset_thresholds(500, 1_000, 2_000);
+        for n in 3..6 {
+            p.tick(
+                Some(&snap(n)),
+                None,
+                t0 + Duration::from_millis(500 * n as u64),
+            );
+        }
+        assert_eq!(p.state(), HealthState::Degraded);
     }
 }

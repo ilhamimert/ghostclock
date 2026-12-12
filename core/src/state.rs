@@ -43,6 +43,8 @@ pub struct Inputs {
     pub path_delay_anomaly: bool,
     pub gm_identity_changed: bool,
     pub gm_priority_changed: bool,
+    /// GM `timeTraceable` kaybı / variance artışı: yalnız SUSPECT sebebi.
+    pub gm_quality_degraded: bool,
     pub rtp_path_degraded: bool,
     /// Daha önce akan Sync/Announce kesildi.
     pub ptp_timeout: bool,
@@ -82,6 +84,13 @@ impl StateMachine {
         self.state
     }
 
+    /// Yeniden kalibrasyon: offset eşiklerini çalışırken değiştirir.
+    pub fn set_offset_thresholds(&mut self, suspect: i64, degraded: i64, critical: i64) {
+        self.th.suspect_offset_ns = suspect;
+        self.th.degraded_offset_ns = degraded;
+        self.th.critical_offset_ns = critical;
+    }
+
     /// Ölçüm güvenilmezse durum makinesi DONAR (mimari §11.4 FMEA).
     pub fn measurement_trusted(&self, i: &Inputs) -> bool {
         i.tier_disagreement_ns.abs() <= self.th.tier_disagree_ns
@@ -99,8 +108,12 @@ impl StateMachine {
         // --- yükseliş koşulları ---
         // Offset normalken de paket yolu / GM arızası görünür olmalı (§6.3).
         let path_fault = i.rtp_path_degraded || i.ptp_timeout || i.servo_holdover;
-        let suspect_cond =
-            path_fault || i.anomaly_score > 0.7 || i.abs_offset_ns > self.th.suspect_offset_ns;
+        // GM kalite düşüşü öngörücü sinyaldir: `path_fault` DEĞİL, tek başına
+        // DEGRADED üretemez.
+        let suspect_cond = path_fault
+            || i.gm_quality_degraded
+            || i.anomaly_score > 0.7
+            || i.abs_offset_ns > self.th.suspect_offset_ns;
 
         if suspect_cond {
             self.suspect_hits = self.suspect_hits.saturating_add(1);
@@ -152,8 +165,8 @@ impl StateMachine {
             HealthState::Degraded
         } else if suspect_cond && self.suspect_hits >= self.th.suspect_consecutive {
             ev.push(format!(
-                "anomaly={:.2} / offset {} ns — {} ardışık",
-                i.anomaly_score, i.abs_offset_ns, self.suspect_hits
+                "anomaly={:.2} / offset {} ns / gm_kalite_düşüşü={} — {} ardışık",
+                i.anomaly_score, i.abs_offset_ns, i.gm_quality_degraded, self.suspect_hits
             ));
             HealthState::Suspect
         } else {
@@ -206,6 +219,7 @@ mod tests {
             gm_priority_changed: false,
             rtp_path_degraded: false,
             ptp_timeout: false,
+            gm_quality_degraded: false,
             tier_disagreement_ns: 0,
             confidence: 1.0,
         }
@@ -264,6 +278,36 @@ mod tests {
         sm.step(&bad, t0 + Duration::from_secs(20));
         sm.step(&base(), t0 + Duration::from_secs(21));
         sm.step(&base(), t0 + Duration::from_secs(40));
+        assert_eq!(sm.state(), HealthState::Degraded);
+    }
+
+    #[test]
+    fn gm_quality_alone_reaches_suspect_never_degraded() {
+        let mut sm = StateMachine::new(Thresholds::default());
+        let mut i = base();
+        i.gm_quality_degraded = true;
+        let t0 = Instant::now();
+        let mut worst = HealthState::Healthy;
+        for n in 0..200 {
+            sm.step(&i, t0 + Duration::from_millis(500 * n));
+            worst = worst.max(sm.state());
+        }
+        assert_eq!(worst, HealthState::Suspect);
+    }
+
+    #[test]
+    fn offset_thresholds_can_be_replaced_at_runtime() {
+        let mut i = base();
+        i.abs_offset_ns = 1_500;
+        let t0 = Instant::now();
+        let mut sm = StateMachine::new(Thresholds::default());
+        sm.set_offset_thresholds(2_000, 4_000, 8_000);
+        sm.step(&i, t0);
+        sm.step(&i, t0 + Duration::from_millis(200));
+        assert_eq!(sm.state(), HealthState::Healthy);
+        sm.set_offset_thresholds(500, 1_000, 2_000);
+        sm.step(&i, t0 + Duration::from_millis(400));
+        sm.step(&i, t0 + Duration::from_millis(600));
         assert_eq!(sm.state(), HealthState::Degraded);
     }
 }

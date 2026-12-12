@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -32,6 +32,110 @@ pub struct Config {
     /// L1 varsayılan: sadece gözlem. Advisory/automation ayrı kapılar (mimari §0.5).
     #[serde(default)]
     pub mode: Mode,
+    /// Uzun süreli ham örnek kaydı (bkz `sample_log`).
+    #[serde(default)]
+    pub storage: StorageCfg,
+    /// Kayan pencereli eşik yeniden kalibrasyonu (bkz `rolling`).
+    #[serde(default)]
+    pub recalibration: RecalibrationCfg,
+    /// PHC ↔ sistem saati izleme (bkz `phc`).
+    #[serde(default)]
+    pub phc: PhcCfg,
+    /// Gömülü eBPF nesnesinin beklenen SHA-256'sı; uyuşmazsa ajan başlamaz.
+    #[serde(default)]
+    pub bpf_sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct StorageCfg {
+    pub enabled: bool,
+    pub dir: PathBuf,
+    pub retention_hours: u64,
+    /// RTP akış pencereleri de yazılsın mı.
+    pub rtp: bool,
+}
+
+impl Default for StorageCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dir: "/var/lib/ghostclock/samples".into(),
+            retention_hours: 168,
+            rtp: true,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct RecalibrationCfg {
+    pub enabled: bool,
+    pub window_days: u32,
+    pub interval_secs: u64,
+    /// `degraded = max(zemin, p99.9 × k)`.
+    pub k: f64,
+    pub min_samples: u64,
+    /// false: yalnız öneri dosyası yazılır, eşikler değişmez.
+    pub apply: bool,
+    /// Uygulanan eşik, yapılandırılanın en çok bu katı olabilir.
+    pub max_raise_factor: f64,
+    pub state_dir: PathBuf,
+}
+
+impl Default for RecalibrationCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            window_days: 30,
+            interval_secs: 86_400,
+            k: 1.5,
+            min_samples: 100_000,
+            apply: false,
+            max_raise_factor: 2.0,
+            state_dir: "/var/lib/ghostclock".into(),
+        }
+    }
+}
+
+impl RecalibrationCfg {
+    fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            (1..=365).contains(&self.window_days),
+            "recalibration.window_days 1..=365 olmalı"
+        );
+        ensure!(
+            self.interval_secs >= 60,
+            "recalibration.interval_secs en az 60 olmalı"
+        );
+        ensure!(
+            self.k.is_finite() && self.k >= 1.0,
+            "recalibration.k en az 1.0 olmalı"
+        );
+        ensure!(
+            self.min_samples >= 1,
+            "recalibration.min_samples en az 1 olmalı"
+        );
+        ensure!(
+            self.max_raise_factor.is_finite() && self.max_raise_factor >= 1.0,
+            "recalibration.max_raise_factor en az 1.0 olmalı"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(default)]
+pub struct PhcCfg {
+    /// PHC zaman ölçeği (TAI) − UTC, saniye.
+    pub utc_offset_s: i64,
+}
+
+impl Default for PhcCfg {
+    fn default() -> Self {
+        Self { utc_offset_s: 37 }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -46,6 +150,9 @@ pub struct IfaceCfg {
     /// Bu bacağın Tier 0 ptp4l UDS'i. İlk arayüzde boşsa `[ptp4l].uds_ro`.
     #[serde(default)]
     pub uds_ro: Option<String>,
+    /// phc2sys izlemesi için PHC aygıtı (ör. "/dev/ptp0").
+    #[serde(default)]
+    pub phc: Option<String>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -261,15 +368,37 @@ impl Config {
     fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
         ensure!(!self.node_id.is_empty(), "node_id boş olamaz");
+        ensure!(!self.ptp_domains.is_empty(), "ptp_domains boş olamaz");
+        self.validate_interfaces()?;
+        self.validate_thresholds()?;
+        ensure!(self.ptp4l.poll_hz > 0.0, "poll_hz pozitif olmalı");
+        ensure!(
+            self.storage.retention_hours >= 1,
+            "storage.retention_hours en az 1 olmalı"
+        );
+        self.recalibration.validate()?;
+        self.validate_bpf_pin()
+    }
+
+    fn validate_interfaces(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
         ensure!(
             !self.interfaces.is_empty(),
             "en az bir [[interfaces]] gerekir"
         );
-        ensure!(!self.ptp_domains.is_empty(), "ptp_domains boş olamaz");
         let mut names: Vec<&str> = self.interfaces.iter().map(|i| i.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
         ensure!(names.len() == self.interfaces.len(), "arayüz adı tekrarlı");
+        ensure!(
+            self.interfaces.iter().all(|i| i.phc.as_deref() != Some("")),
+            "interfaces.phc verildiyse boş olamaz"
+        );
+        Ok(())
+    }
+
+    fn validate_thresholds(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
         let t = &self.thresholds;
         ensure!(
             0 < t.suspect_offset_ns
@@ -281,8 +410,29 @@ impl Config {
             t.st2022_7_guard_ns < t.st2022_7_buffer_ns,
             "st2022_7_guard_ns, buffer'dan küçük olmalı"
         );
-        ensure!(self.ptp4l.poll_hz > 0.0, "poll_hz pozitif olmalı");
         Ok(())
+    }
+
+    fn validate_bpf_pin(&self) -> anyhow::Result<()> {
+        let Some(pin) = &self.bpf_sha256 else {
+            return Ok(());
+        };
+        let lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        anyhow::ensure!(
+            pin.len() == 64 && pin.bytes().all(lower_hex),
+            "bpf_sha256 tam 64 küçük harfli onaltılık karakter olmalı"
+        );
+        Ok(())
+    }
+
+    /// Geçerli ama beklenen etkiyi yapmayacak ayarlar; ajan açılışta loglar.
+    pub fn warnings(&self) -> Vec<String> {
+        self.interfaces
+            .iter()
+            .any(|i| i.try_xdp_metadata)
+            .then(|| "XDP-metadata yolu uygulanmadı; yok sayılıyor".to_owned())
+            .into_iter()
+            .collect()
     }
 
     /// eBPF `cfg_groups` map'ine yazılacak: be32 grup -> (essence, leg).
@@ -300,6 +450,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const MINIMAL: &str = "node_id = \"n\"\n[[interfaces]]\nname = \"eth0\"\n";
 
@@ -330,6 +481,89 @@ mod tests {
 
     #[test]
     fn example_config_is_valid() {
-        Config::parse(include_str!("../../deploy/ghostclock.toml")).unwrap();
+        let c = Config::parse(include_str!("../../deploy/ghostclock.toml")).unwrap();
+        assert!(!c.storage.enabled && !c.recalibration.enabled && !c.recalibration.apply);
+        assert!(c.bpf_sha256.is_none() && c.warnings().is_empty());
+    }
+
+    fn rejects(extra: &str) -> String {
+        match Config::parse(&format!("{MINIMAL}{extra}")) {
+            Ok(_) => panic!("kabul edilmemeliydi: {extra}"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn new_tables_have_safe_defaults() {
+        let c = Config::parse(MINIMAL).unwrap();
+        assert!(!c.storage.enabled && c.storage.rtp);
+        assert_eq!(c.storage.dir, PathBuf::from("/var/lib/ghostclock/samples"));
+        assert_eq!(c.storage.retention_hours, 168);
+        let r = &c.recalibration;
+        assert!(!r.enabled && !r.apply);
+        assert_eq!(
+            (r.window_days, r.interval_secs, r.min_samples),
+            (30, 86_400, 100_000)
+        );
+        assert_eq!((r.k, r.max_raise_factor), (1.5, 2.0));
+        assert_eq!(r.state_dir, PathBuf::from("/var/lib/ghostclock"));
+        assert_eq!(c.phc.utc_offset_s, 37);
+        assert!(c.bpf_sha256.is_none() && c.interfaces[0].phc.is_none());
+        assert!(c.warnings().is_empty());
+    }
+
+    #[test]
+    fn partial_new_tables_keep_other_defaults() {
+        let c = Config::parse(&format!(
+            "{MINIMAL}phc = \"/dev/ptp0\"\n[storage]\nenabled = true\n[recalibration]\nk = 2.0\n[phc]\nutc_offset_s = 0\n"
+        ))
+        .unwrap();
+        assert_eq!(c.interfaces[0].phc.as_deref(), Some("/dev/ptp0"));
+        assert!(c.storage.enabled && c.storage.rtp);
+        assert_eq!((c.recalibration.k, c.recalibration.window_days), (2.0, 30));
+        assert_eq!(c.phc.utc_offset_s, 0);
+    }
+
+    #[test]
+    fn rejects_invalid_new_settings() {
+        assert!(rejects("phc = \"\"\n").contains("phc"));
+        for (table, bad) in [
+            ("storage", "retention_hours = 0"),
+            ("recalibration", "window_days = 0"),
+            ("recalibration", "window_days = 366"),
+            ("recalibration", "interval_secs = 59"),
+            ("recalibration", "k = 0.9"),
+            ("recalibration", "k = inf"),
+            ("recalibration", "min_samples = 0"),
+            ("recalibration", "max_raise_factor = 0.5"),
+            ("recalibration", "max_raise_factor = nan"),
+        ] {
+            let msg = rejects(&format!("[{table}]\n{bad}\n"));
+            let key = bad.split(' ').next().unwrap();
+            assert!(msg.contains(key), "{bad}: {msg}");
+        }
+    }
+
+    #[test]
+    fn bpf_pin_must_be_64_lowercase_hex() {
+        let with = |v: &str| format!("bpf_sha256 = \"{v}\"\n{MINIMAL}");
+        assert!(Config::parse(&with(&"0a".repeat(32))).is_ok());
+        for bad in [
+            "0a".repeat(31),
+            "0A".repeat(32),
+            "zz".repeat(32),
+            String::new(),
+        ] {
+            assert!(Config::parse(&with(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn xdp_metadata_request_warns_that_it_is_ignored() {
+        let c = Config::parse(&format!("{MINIMAL}try_xdp_metadata = true\n")).unwrap();
+        assert_eq!(
+            c.warnings(),
+            vec!["XDP-metadata yolu uygulanmadı; yok sayılıyor"]
+        );
     }
 }

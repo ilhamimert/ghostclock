@@ -38,7 +38,7 @@ impl RunningMad {
 
     fn sorted(&self) -> Vec<f64> {
         let mut v: Vec<f64> = self.window.iter().copied().collect();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.sort_by(f64::total_cmp);
         v
     }
 
@@ -63,7 +63,7 @@ impl RunningMad {
         let s = self.sorted();
         let m = Self::median_of(&s);
         let mut dev: Vec<f64> = s.iter().map(|x| (x - m).abs()).collect();
-        dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        dev.sort_by(f64::total_cmp);
         Self::median_of(&dev)
     }
 

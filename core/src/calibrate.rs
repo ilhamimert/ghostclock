@@ -13,6 +13,18 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    /// p99.9 |offset| değerinden eşik türet: `degraded = max(zemin, p999 × k)`.
+    pub fn from_p999(samples: usize, p999: i64, spec_floor_ns: i64, k: f64) -> Self {
+        let degraded = spec_floor_ns.max((p999 as f64 * k).ceil() as i64);
+        Self {
+            samples,
+            p999_abs_offset_ns: p999,
+            suspect_offset_ns: (degraded / 2).max(1),
+            degraded_offset_ns: degraded,
+            critical_offset_ns: degraded.saturating_mul(2),
+        }
+    }
+
     pub fn to_toml(&self) -> String {
         format!(
             "# {} örnekten türetildi; p99.9 |offset| = {} ns\n[thresholds]\n\
@@ -54,15 +66,9 @@ impl Calibrator {
         }
         let mut s: Vec<i64> = self.samples.iter().copied().collect();
         s.sort_unstable();
-        let p999 = s[((s.len() - 1) as f64 * 0.999).round() as usize];
-        let degraded = spec_floor_ns.max((p999 as f64 * k).ceil() as i64);
-        Some(Proposal {
-            samples: s.len(),
-            p999_abs_offset_ns: p999,
-            suspect_offset_ns: (degraded / 2).max(1),
-            degraded_offset_ns: degraded,
-            critical_offset_ns: degraded.saturating_mul(2),
-        })
+        let rank = ((s.len() - 1) as f64 * 0.999).round() as usize;
+        let p999 = *s.get(rank)?;
+        Some(Proposal::from_p999(s.len(), p999, spec_floor_ns, k))
     }
 }
 
@@ -103,5 +109,16 @@ mod tests {
         c.push(10, 1.0);
         c.push(10, 0.0);
         assert!(c.propose(1_000, 3.0, 2).is_none());
+    }
+
+    #[test]
+    fn from_p999_applies_floor_and_factor() {
+        let p = Proposal::from_p999(10, 800, 1_000, 2.0);
+        assert_eq!(
+            (p.samples, p.p999_abs_offset_ns, p.suspect_offset_ns),
+            (10, 800, 800)
+        );
+        assert_eq!((p.degraded_offset_ns, p.critical_offset_ns), (1_600, 3_200));
+        assert_eq!(Proposal::from_p999(1, 0, 0, 2.0).suspect_offset_ns, 1);
     }
 }

@@ -60,6 +60,8 @@ def dump_common_header(b, label):
             mgmt_id = int.from_bytes(tlv[4:6], 'big')
             print(f"  tlvType={tlv_type:#06x} lengthField={tlv_len} managementId={mgmt_id:#06x}")
             data = tlv[6:6+tlv_len-2]
+            if label.endswith("_REQ"):
+                print(f"  istek dataField uzunluğu={len(data)} (lengthField-2={tlv_len-2})")
             print(f"  dataField ({len(data)} bytes) [packet offset {34+14+6}]: {data.hex()}")
     print()
 

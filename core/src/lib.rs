@@ -18,9 +18,12 @@ pub mod event;
 pub mod fuse;
 pub mod gm;
 pub mod msg_health;
+pub mod phc;
 pub mod pipeline;
 pub mod ptp4l;
+pub mod rolling;
 pub mod rtp;
+pub mod sample_log;
 pub mod state;
 pub mod sync_correlate;
 #[cfg(test)]

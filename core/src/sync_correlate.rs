@@ -115,6 +115,10 @@ mod tests {
             gm_priority2: 0,
             steps_removed: 0,
             time_source: 0,
+            sig_msg_type: 0,
+            sig_tlv_type: 0,
+            sig_duration_s: 0,
+            sig_log_period: 0,
             _pad: [0; 3],
         }
     }

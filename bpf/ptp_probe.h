@@ -3,10 +3,10 @@
  * GhostClock — kernel <-> userspace ABI
  *
  * Bu dosya eBPF programı ile Rust daemon arasındaki tek doğruluk kaynağıdır.
- * Rust tarafı `daemon/src/abi.rs` bunun birebir #[repr(C)] aynasıdır — biri
+ * Rust tarafı `core/src/abi.rs` bunun birebir #[repr(C)] aynasıdır — biri
  * değişince diğeri de değişmeli (ileride bindgen ile otomatikleştirilecek).
  *
- * Mimari: ghostclock-mimari-v2.md §5.1 (eBPF paket probu), §10.2 (veri modeli)
+ * Mimari: docs/mimari.md §5.1 (eBPF paket probu), §10.2 (veri modeli)
  */
 #ifndef GHOSTCLOCK_PTP_PROBE_H
 #define GHOSTCLOCK_PTP_PROBE_H
@@ -83,6 +83,10 @@ struct gc_ptp_event {
 	__u8  gm_priority2;
 	__u16 steps_removed;
 	__u8  time_source;
+	__u8  sig_msg_type;    /* Signaling ilk TLV: talep edilen mesaj tipi (üst nibble) */
+	__u16 sig_tlv_type;    /* 0x0004 REQUEST, 0x0005 GRANT, 0x0006 CANCEL, 0x0007 ACK_CANCEL; 0 = yok */
+	__u32 sig_duration_s;  /* REQUEST/GRANT durationField; GRANT'ta 0 = ret */
+	__u8  sig_log_period;  /* logInterMessagePeriod ham bayt (Rust'ta as i8) */
 	__u8  _pad[3];
 };
 
@@ -112,6 +116,10 @@ struct gc_event {
 		struct gc_rtp_event rtp;
 	} u;
 };
+
+/* boyutlar core/src/abi.rs testleriyle aynı olmalı */
+_Static_assert(sizeof(struct gc_ptp_event) == 72, "gc_ptp_event boyutu 72 olmali");
+_Static_assert(sizeof(struct gc_event) == 304, "gc_event boyutu 304 olmali");
 
 /* ---- config (BPF_MAP_TYPE_HASH: cfg) -------------------------------------
  * key: __u32 mcast_be (be32 IPv4 grup)   value: struct gc_group_cfg

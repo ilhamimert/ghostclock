@@ -130,22 +130,53 @@ static __always_inline __u32 iat_bucket(__u64 dt_ns)
 
 /* ---- PTP ------------------------------------------------------------------ */
 
+/* bpf_skb_load_bytes() istenen uzunluk paketin GERÇEK sonunu aşarsa
+ * BAŞARISIZ olur (kısmi okuma yapmaz) — kısa mesajlar için sabit 64 bayt
+ * istemek onları SESSİZCE düşürüyordu (gerçek ptp4l trafiğine karşı tcpdump
+ * ile doğrulanmış bir hataydı). Bu yüzden sabit boylu okumalar büyükten
+ * küçüğe denenir: 64 (Announce ve uzunlar), 56 (GRANT), 54 (REQUEST /
+ * Delay_Resp), 50 (CANCEL / ACK_CANCEL), 44 (Sync / Follow_Up). Başarısız
+ * okuma tamponu sıfırlar; yüklenen boydan sonrası hep sıfırdır. */
+static __always_inline int load_ptp_header(struct __sk_buff *skb, __u32 l4_off,
+                                           __u8 h[64])
+{
+	if (bpf_skb_load_bytes(skb, l4_off, h, 64) == 0)
+		return 0;
+	if (bpf_skb_load_bytes(skb, l4_off, h, 56) == 0)
+		return 0;
+	if (bpf_skb_load_bytes(skb, l4_off, h, 54) == 0)
+		return 0;
+	if (bpf_skb_load_bytes(skb, l4_off, h, 50) == 0)
+		return 0;
+	return bpf_skb_load_bytes(skb, l4_off, h, 44);
+}
+
+/* Signaling'in yalnız İLK TLV'si (bayt 44'ten) ayrıştırılır; offsetler
+ * scripts/dev-capture-unicast.sh yakalamasıyla doğrulandı. */
+static __always_inline void parse_signaling(const __u8 *h,
+                                            struct gc_ptp_event *p)
+{
+	__u16 tlv = ((__u16)h[44] << 8) | h[45];
+
+	/* 0x0004 REQUEST .. 0x0007 ACK_CANCEL */
+	if (tlv < 4 || tlv > 7)
+		return;
+	p->sig_tlv_type = tlv;
+	p->sig_msg_type = h[48] >> 4;
+	if (tlv == 4 || tlv == 5) {
+		p->sig_log_period = h[49];
+		p->sig_duration_s = ((__u32)h[50] << 24) | ((__u32)h[51] << 16) |
+		                    ((__u32)h[52] << 8) | (__u32)h[53];
+	}
+}
+
 static __always_inline int handle_ptp(struct __sk_buff *skb, __u32 l4_off,
                                       __u8 transport)
 {
-	/* bpf_skb_load_bytes() istenen uzunluk paketin GERÇEK sonunu aşarsa
-	 * BAŞARISIZ olur (kısmi okuma yapmaz) — kısa mesajlar (Sync/Follow_Up/
-	 * Delay_Resp = 44 bayt) için sabit 64 bayt istemek onları SESSİZCE
-	 * düşürüyordu (yalnız Announce = tam 64 bayt geçiyordu). Gerçek ptp4l
-	 * trafiğine karşı `tcpdump` ile doğrulanmış bir hataydı — bkz
-	 * ghostclock-mimari-v2.md notları. Düzeltme: önce 64 dene (Announce ve
-	 * daha uzun mesajlar için), olmazsa 44'e düş (Sync/Follow_Up/Delay_Resp). */
 	__u8 h[64] = {};
-	if (bpf_skb_load_bytes(skb, l4_off, h, sizeof(h)) < 0) {
-		if (bpf_skb_load_bytes(skb, l4_off, h, 44) < 0) {
-			bump(GC_STAT_PARSE_DROP);
-			return 0;
-		}
+	if (load_ptp_header(skb, l4_off, h) < 0) {
+		bump(GC_STAT_PARSE_DROP);
+		return 0;
 	}
 
 	__u8 msg_type = h[0] & 0x0F;
@@ -218,6 +249,8 @@ static __always_inline int handle_ptp(struct __sk_buff *skb, __u32 l4_off,
 		                 ((__u64)h[59] << 8)  | (__u64)h[60];
 		p->steps_removed = ((__u16)h[61] << 8) | h[62];
 		p->time_source = h[63];
+	} else if (msg_type == GC_PTP_SIGNALING) {
+		parse_signaling(h, p);
 	}
 
 	bpf_ringbuf_submit(e, 0);

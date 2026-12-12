@@ -27,6 +27,15 @@ pub const GC_PTP_DELAY_RESP: u8 = 0x9;
 pub const GC_PTP_ANNOUNCE: u8 = 0xB;
 pub const GC_PTP_SIGNALING: u8 = 0xC;
 
+// Signaling TLV tipleri (unicast pazarlığı, IEEE 1588-2019 §16.1)
+pub const SIG_TLV_REQUEST: u16 = 0x0004;
+pub const SIG_TLV_GRANT: u16 = 0x0005;
+pub const SIG_TLV_CANCEL: u16 = 0x0006;
+pub const SIG_TLV_ACK_CANCEL: u16 = 0x0007;
+
+/// flagField.unicastFlag
+pub const PTP_FLAG_UNICAST: u16 = 0x0400;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct GcPtpEvent {
@@ -51,6 +60,14 @@ pub struct GcPtpEvent {
     pub gm_priority2: u8,
     pub steps_removed: u16,
     pub time_source: u8,
+    /// Signaling ilk TLV: talep edilen mesaj tipi.
+    pub sig_msg_type: u8,
+    /// Signaling ilk TLV tipi (`SIG_TLV_*`); 0 = yok.
+    pub sig_tlv_type: u16,
+    /// REQUEST/GRANT durationField (saniye); GRANT'ta 0 = ret.
+    pub sig_duration_s: u32,
+    /// logInterMessagePeriod ham bayt (`as i8` ile yorumlanır).
+    pub sig_log_period: u8,
     pub _pad: [u8; 3],
 }
 
@@ -110,5 +127,17 @@ impl PortIdentity {
             clock_id: ev.src_clock_id,
             port: ev.src_port_number,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `bpf/ptp_probe.h` içindeki `_Static_assert` boyutlarıyla aynı olmalı.
+    #[test]
+    fn layout_matches_bpf_header() {
+        assert_eq!(std::mem::size_of::<GcPtpEvent>(), 72);
+        assert_eq!(std::mem::size_of::<GcEvent>(), 304);
     }
 }

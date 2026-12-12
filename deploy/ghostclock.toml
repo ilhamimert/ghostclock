@@ -4,12 +4,16 @@
 node_id     = "studio-a-rx-01"
 ptp_domains = [127]
 mode        = "observe"          # observe | advisory   (MVP: observe)
+# eBPF nesne bütünlüğü: `ghostclockd --bpf-hash` çıktısını buraya sabitlersen,
+# gömülü nesne farklı olduğunda ajan başlamayı reddeder.
+# bpf_sha256  = "<64 onaltılık karakter>"
 
 # --- izlenen arayüzler (A/B bacak) ---
 [[interfaces]]
 name = "ens1f0"
 leg  = "a"
-try_xdp_metadata = false         # true: destekli sürücüde (mlx5/ice) XDP-metadata dene
+try_xdp_metadata = false         # XDP-metadata yolu uygulanmadı; true ise uyarılıp yok sayılır
+# phc = "/dev/ptp0"              # phc2sys izleme: bu arayüzün PHC aygıtı
 
 [[interfaces]]
 name = "ens1f1"
@@ -69,3 +73,25 @@ prometheus_listen = "0.0.0.0:9975"
 # ca          = "/etc/ghostclock/tls/ca.pem"
 # cert        = "/etc/ghostclock/tls/studio-a-rx-01.pem"
 # key         = "/etc/ghostclock/tls/studio-a-rx-01.key"
+
+# --- uzun süreli ham örnek kaydı (saatlik dönen JSONL) — varsayılan kapalı ---
+[storage]
+enabled         = false
+dir             = "/var/lib/ghostclock/samples"
+retention_hours = 168            # bundan eski dosyalar silinir
+rtp             = true           # RTP akış pencereleri de yazılsın
+
+# --- kayan pencereli yeniden kalibrasyon — varsayılan kapalı ---
+[recalibration]
+enabled          = false
+window_days      = 30            # 1..365
+interval_secs    = 86400         # en az 60
+k                = 1.5           # degraded = max(yapılandırılan, p99.9 x k)
+min_samples      = 100000
+apply            = false         # false: yalnız öneri dosyası yazılır
+max_raise_factor = 2.0           # eşik, yapılandırılanın en çok bu katına çıkar
+state_dir        = "/var/lib/ghostclock"
+
+# --- PHC <-> sistem saati ---
+[phc]
+utc_offset_s = 37                # PHC (TAI) - UTC, saniye
