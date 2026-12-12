@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+# Cargo.lock: uygulama olduğu için commit'lenir (kütüphane değil)
+
+# eBPF üretilmiş
+/bpf/vmlinux.h
+/bpf/*.o
+/bpf/*.skel.json
+
+# editör / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# yerel test çıktıları
+/tmp/
+*.pcap
+baseline-*.parquet

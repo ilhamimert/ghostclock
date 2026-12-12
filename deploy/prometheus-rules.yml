@@ -1,0 +1,56 @@
+# GhostClock — Prometheus alarm kuralları (mimari §12.2)
+# Kur: /etc/prometheus/rules/ghostclock.yml  ->  promtool check rules
+
+groups:
+  - name: ghostclock
+    rules:
+      - alert: GM_Holdover_Predicted
+        expr: >
+          ghostclock_gm_clock_class != 6
+          or increase(ghostclock_gm_offset_scaled_log_variance[5m]) > 0
+          or ghostclock_gm_time_traceable == 0
+        for: 30s
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "GM {{ $labels.gm_identity }} holdover'a giriyor — offset henüz normal"
+          runbook: "ghostclock-mimari-v2.md §6.3"
+
+      - alert: Timing_Degraded
+        expr: ghostclock_state >= 2
+        for: 0s
+        labels: { severity: critical, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }}/{{ $labels.iface }}/{{ $labels.leg }} DEGRADED — fault localization tetiklendi"
+
+      - alert: ST2022_7_MergeWindow_Risk
+        expr: ghostclock_st2022_7_leg_skew_ns > 8000
+        for: 5s
+        labels: { severity: critical, team: broadcast-eng }
+        annotations:
+          summary: "A/B skew {{ $value }}ns — merger buffer riski; tek-bacak arızası artık koruyamaz"
+
+      - alert: Measurement_Untrusted
+        expr: ghostclock_tier_disagreement_ns > 200
+        for: 60s
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }} ölçüm katmanları ayrışıyor — kararlar askıya alındı"
+
+      - alert: Node_Integrity
+        expr: ghostclock_agent_up == 0 or up{job="ghostclock"} == 0
+        for: 30s
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.instance }} ajanı yanıt vermiyor"
+
+      - alert: RTP_Packet_Loss
+        expr: increase(ghostclock_rtp_loss_total[1m]) > 0
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }} {{ $labels.essence_class }} akışında paket kaybı"
+
+      - alert: Correlated_Incident_Open
+        expr: ghostclock_incidents_open > 0
+        labels: { severity: critical, team: broadcast-eng }
+        annotations:
+          summary: "Açık korelasyon olayı var — konum ve öneri için denetim kaydına bak"

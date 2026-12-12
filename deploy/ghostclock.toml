@@ -1,0 +1,71 @@
+# GhostClock node ajanı — örnek yapılandırma
+# Kur: /etc/ghostclock/ghostclock.toml   (mode 0640, root:ghostclock)
+
+node_id     = "studio-a-rx-01"
+ptp_domains = [127]
+mode        = "observe"          # observe | advisory   (MVP: observe)
+
+# --- izlenen arayüzler (A/B bacak) ---
+[[interfaces]]
+name = "ens1f0"
+leg  = "a"
+try_xdp_metadata = false         # true: destekli sürücüde (mlx5/ice) XDP-metadata dene
+
+[[interfaces]]
+name = "ens1f1"
+leg  = "b"
+try_xdp_metadata = false
+
+# --- RTP media multicast grupları -> essence / leg ---
+[[media_groups]]
+group   = "239.20.0.10"
+essence = "video"
+leg     = "a"
+[[media_groups]]
+group   = "239.20.1.10"
+essence = "video"
+leg     = "b"
+[[media_groups]]
+group   = "239.30.0.10"
+essence = "audio"                # AES67 — daha dar eşik (mimari §5.5)
+leg     = "a"
+
+# --- essence-sınıfı eşikleri (mimari §5.5) — sahada kalibre edilir ---
+[essence_limits.video]
+max_pdv_ns = 500000
+max_lost   = 0
+[essence_limits.audio]
+max_pdv_ns = 250000
+max_lost   = 0
+[essence_limits.anc]
+max_pdv_ns = 1000000
+max_lost   = 0
+
+# --- linuxptp kaynakları ---
+[ptp4l]
+uds_ro      = "/var/run/ptp4lro"           # Tier 0 (üretim)
+monitor_uds = "/var/run/ptp4l-monitorro"   # Tier 2 (opsiyonel; boş bırak -> kapalı)
+poll_hz     = 1.0
+
+# --- eşikler: TASARIM BAŞLANGICI (mimari §7/§8) — baseline sonrası kalibre et ---
+[thresholds]
+suspect_offset_ns    = 500
+degraded_offset_ns   = 1000
+critical_offset_ns   = 2000
+suspect_consecutive  = 5
+degraded_hold_ms     = 100
+tier_disagree_ns     = 200
+st2022_7_buffer_ns   = 10000     # operatör girdisi: merger de-jitter buffer derinliği
+st2022_7_guard_ns    = 2000
+failback_hold_ms     = 30000
+
+[export]
+prometheus_listen = "0.0.0.0:9975"
+
+# L2 korelasyon (yalnız mode = "advisory"). node_id, sertifika SAN'ı olmalı.
+# [export.l2]
+# endpoint    = "l2.tesis.local:9990"
+# server_name = "correlator"
+# ca          = "/etc/ghostclock/tls/ca.pem"
+# cert        = "/etc/ghostclock/tls/studio-a-rx-01.pem"
+# key         = "/etc/ghostclock/tls/studio-a-rx-01.key"

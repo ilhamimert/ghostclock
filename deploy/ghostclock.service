@@ -1,0 +1,47 @@
+# GhostClock node ajanı — systemd unit
+# Kur: /etc/systemd/system/ghostclock.service
+#
+# Privilege modeli (mimari §4.2): root DEĞİL. Yalnız gereken yetenekler.
+# CAP_NET_BIND_SERVICE: Tier 1 soketi PTP event portu 319'u (<1024) açar.
+
+[Unit]
+Description=GhostClock — ST 2110 PTP timing fault probe (passive)
+Documentation=file:/opt/ghostclock/ghostclock-mimari-v2.md
+After=network-online.target ptp4l.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ghostclockd --config /etc/ghostclock/ghostclock.toml
+ExecStartPre=/usr/local/bin/ghostclockd --config /etc/ghostclock/ghostclock.toml --check
+Restart=on-failure
+RestartSec=3
+
+# --- ayrı unprivileged kullanıcı ---
+User=ghostclock
+Group=ghostclock
+DynamicUser=no
+
+# --- yalnız gereken yetenekler (kernel >= 5.8) ---
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# --- sandbox ---
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/run
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+SystemCallFilter=@system-service @bpf
+SystemCallArchitectures=native
+UMask=0077
+
+# BPF için bpffs
+BindPaths=/sys/fs/bpf
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[package]
+name = "ghostclock-core"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.75"
+description = "GhostClock saf mantık: baseline detektörleri, durum makinesi, Time Health Engine, ptp4l/config parse (platform-bağımsız, no build.rs)"
+license = "BSD-2-Clause OR GPL-2.0"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

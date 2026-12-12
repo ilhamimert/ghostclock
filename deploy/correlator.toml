@@ -1,0 +1,34 @@
+# GhostClock L2 korelasyon — örnek. /etc/ghostclock/correlator.toml
+listen            = "0.0.0.0:9990"
+prometheus_listen = "127.0.0.1:9980"
+audit_log         = "/var/lib/ghostclock/audit.jsonl"
+fabric_sources    = ["fabric-collector"]      # sertifika SAN adları
+
+[tls]                                         # istemci sertifikası zorunlu
+ca   = "/etc/ghostclock/tls/ca.pem"
+cert = "/etc/ghostclock/tls/correlator.pem"
+key  = "/etc/ghostclock/tls/correlator.key"
+
+[policy]                                      # mimari §11.3
+min_confidence        = 0.8
+max_blast_radius      = 4
+max_eligible_per_hour = 3
+kill_switch           = "/etc/ghostclock/kill-switch"  # dosya varsa: salt-gözlem
+change_freeze         = false
+allow_automation      = false                 # yalnız "uygun" işareti; komut GÖNDERİLMEZ
+
+[[topology.switches]]
+id = "spine-a"
+[[topology.switches]]
+id = "leaf-a1"
+parent = "spine-a"
+[[topology.switches]]
+id = "spine-b"
+[[topology.switches]]
+id = "leaf-b1"
+parent = "spine-b"
+
+[[topology.nodes]]
+id    = "studio-a-rx-01"                      # node_id = sertifika SAN
+leg_a = "leaf-a1"
+leg_b = "leaf-b1"

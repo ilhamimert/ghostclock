@@ -1,0 +1,20 @@
+[Unit]
+Description=GhostClock L2 korelasyon servisi
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ghostclock-correlator --config /etc/ghostclock/correlator.toml
+# TLS anahtarını okuyabilmesi için sabit kullanıcı (anahtar: root:ghostclock 0640).
+User=ghostclock
+Group=ghostclock
+StateDirectory=ghostclock
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
