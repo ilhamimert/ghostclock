@@ -2,9 +2,8 @@
 name = "ghostclock-link"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.75"
 description = "GhostClock node -> korelasyon taşıması: mTLS + satır-JSON (mimari §11.2)"
-license = "BSD-2-Clause OR GPL-2.0"
+license = "BSD-2-Clause OR GPL-2.0-only"
 
 [dependencies]
 ghostclock-core = { path = "../core" }

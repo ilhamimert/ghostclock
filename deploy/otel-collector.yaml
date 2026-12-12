@@ -1,0 +1,84 @@
+# OpenTelemetry Collector örneği (otelcol-contrib dağıtımı: `filelog` ve
+# `file_storage` çekirdek dağıtımda yoktur).
+#
+# Üç veri yolu:
+#   1. korelasyonun OTLP/HTTP logları   -> correlator.toml [otlp] endpoint
+#   2. düğümün ham örnek dosyaları      -> ghostclock.toml [storage]
+#   3. Prometheus metrikleri            -> ajan :9975, korelasyon :9980
+#
+# Örnek dizini 0750, dosyalar 0640'tır (root değil, `ghostclock` grubu):
+# collector kullanıcısı bu gruba eklenmeli (usermod -aG ghostclock otelcol-contrib).
+# Kimlik doğrulama yoktur; dinleyicileri yerelde veya yönetim ağında tutun.
+
+extensions:
+  # Okunan dosya konumları yeniden başlatmada korunur; yoksa her açılışta
+  # tüm örnekler yeniden gönderilir.
+  file_storage:
+    directory: /var/lib/otelcol-contrib/ghostclock
+    create_directory: true
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+  filelog:
+    include: [/var/lib/ghostclock/samples/*.jsonl]
+    start_at: beginning
+    storage: file_storage
+    operators:
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.ts_unix_ms
+          layout_type: epoch
+          layout: ms
+
+  prometheus:
+    config:
+      scrape_configs:
+        # `Node_Integrity` alarm kuralı bu iş adını bekler.
+        - job_name: ghostclock
+          scrape_interval: 5s
+          static_configs:
+            - targets: ["127.0.0.1:9975"]
+        - job_name: ghostclock-correlator
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["127.0.0.1:9980"]
+        # Fabric toplayıcısı (fabric.toml `prometheus_listen` açıksa):
+        # - job_name: ghostclock-fabric
+        #   static_configs:
+        #     - targets: ["127.0.0.1:9985"]
+
+processors:
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: basic
+
+  # Kafka örneği:
+  # kafka:
+  #   brokers: ["kafka.example.net:9092"]
+  #   logs:
+  #     topic: ghostclock-logs
+  #     encoding: otlp_json
+
+  # ClickHouse örneği (kolonlu uzun süreli depo):
+  # clickhouse:
+  #   endpoint: tcp://clickhouse.example.net:9000
+  #   database: otel
+  #   ttl: 720h
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp, filelog]
+      processors: [batch]
+      exporters: [debug]
+    metrics:
+      receivers: [prometheus]
+      processors: [batch]
+      exporters: [debug]

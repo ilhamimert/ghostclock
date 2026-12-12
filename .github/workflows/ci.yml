@@ -1,0 +1,99 @@
+name: CI
+
+# WSL uçtan uca testleri (scripts/wsl-*.sh) burada ÇALIŞMAZ: root, netns/veth,
+# eBPF yükleme ve ptp4l gerektirirler; yerelde koşulur.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PORTABLE: -p ghostclock-core -p ghostclock-link -p ghostclock-correlator -p ghostclock-fabric
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # Biçim denetimi derleme istemez; daemon dahil tüm workspace.
+      - name: fmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --locked ${{ env.PORTABLE }} --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked ${{ env.PORTABLE }}
+
+  daemon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: eBPF derleme bağımlılıkları
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev libelf-dev zlib1g-dev pkg-config
+      # Runner çekirdeğine uyan linux-tools paketi arşivde olmayabilir; o zaman
+      # özeti sabitlenmiş statik bpftool indirilir.
+      - name: bpftool
+        run: |
+          if sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" && bpftool version; then
+            exit 0
+          fi
+          dir="$RUNNER_TEMP/bpftool"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/bpftool.tar.gz" \
+            https://github.com/libbpf/bpftool/releases/download/v7.8.1/bpftool-v7.8.1-amd64.tar.gz
+          echo "112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc  $dir/bpftool.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/bpftool.tar.gz" -C "$dir"
+          bin="$(find "$dir" -type f -name bpftool | head -1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          "$bin" version
+          dirname "$bin" >> "$GITHUB_PATH"
+      # CO-RE başlığı runner çekirdeğinin BTF'inden üretilir (root gerekmez).
+      - name: vmlinux.h
+        run: ./scripts/gen-vmlinux.sh bpf/vmlinux.h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: clippy
+        run: cargo clippy --locked -p ghostclock-daemon --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked -p ghostclock-daemon
+      # eBPF yüklenmez (root gerekir); yalnız ikilinin derlendiği ve gömülü
+      # nesne özetini verdiği denetlenir.
+      - name: bpf özeti
+        run: |
+          cargo build --locked -p ghostclock-daemon
+          ./target/debug/ghostclockd --bpf-hash
+
+  assets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: PyYAML
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: metrik adları
+        run: |
+          python3 scripts/check-metrics.py --require-yaml --self-test
+          python3 scripts/check-metrics.py --require-yaml
+      - name: promtool check rules
+        run: >
+          docker run --rm -v "$PWD/deploy:/d:ro" --entrypoint promtool
+          prom/prometheus:v2.53.0 check rules /d/prometheus-rules.yml

@@ -184,7 +184,7 @@ impl Schedule {
         }
         if self
             .last_poll
-            .map_or(true, |t| t.elapsed() >= self.poll_period)
+            .is_none_or(|t| t.elapsed() >= self.poll_period)
         {
             self.last_poll = Some(Instant::now());
             agent.poll_ptp4l();
@@ -209,7 +209,7 @@ impl Schedule {
         let period = Duration::from_secs(recal.interval_secs);
         let due = self
             .last_recalibration
-            .map_or(true, |t| t.elapsed() >= period);
+            .is_none_or(|t| t.elapsed() >= period);
         if !recal.enabled || !due {
             return;
         }

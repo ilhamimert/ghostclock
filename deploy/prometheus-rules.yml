@@ -1,19 +1,26 @@
 # GhostClock — Prometheus alarm kuralları (mimari §12.2)
 # Kur: /etc/prometheus/rules/ghostclock.yml  ->  promtool check rules
+#
+# `Node_Integrity`, ajanın `job="ghostclock"` adıyla kazındığını varsayar.
+# Unicast sayaçları TC ingress'ten gelir: REQUEST GM tarafındaki, GRANT / ret
+# istemci tarafındaki düğümde sayılır. Normal bir istemci düğümünde
+# `ghostclock_ptp_unicast_requests_total` 0 kalır.
 
 groups:
   - name: ghostclock
     rules:
+      # variance bir gauge'dur: `increase()` düşüşü sayaç sıfırlanması sanar ve
+      # GM İYİLEŞİNCE alarm üretirdi; bu yüzden `delta()`.
       - alert: GM_Holdover_Predicted
         expr: >
           ghostclock_gm_clock_class != 6
-          or increase(ghostclock_gm_offset_scaled_log_variance[5m]) > 0
+          or delta(ghostclock_gm_offset_scaled_log_variance[5m]) > 0
           or ghostclock_gm_time_traceable == 0
         for: 30s
         labels: { severity: warning, team: broadcast-eng }
         annotations:
           summary: "GM {{ $labels.gm_identity }} holdover'a giriyor — offset henüz normal"
-          runbook: "ghostclock-mimari-v2.md §6.3"
+          runbook: "docs/mimari.md §6.3"
 
       - alert: Timing_Degraded
         expr: ghostclock_state >= 2
@@ -21,6 +28,7 @@ groups:
         labels: { severity: critical, team: broadcast-eng }
         annotations:
           summary: "{{ $labels.node }}/{{ $labels.iface }}/{{ $labels.leg }} DEGRADED — fault localization tetiklendi"
+          runbook: "docs/mimari.md §8"
 
       - alert: ST2022_7_MergeWindow_Risk
         expr: ghostclock_st2022_7_leg_skew_ns > 8000
@@ -28,6 +36,7 @@ groups:
         labels: { severity: critical, team: broadcast-eng }
         annotations:
           summary: "A/B skew {{ $value }}ns — merger buffer riski; tek-bacak arızası artık koruyamaz"
+          runbook: "docs/mimari.md §9"
 
       - alert: Measurement_Untrusted
         expr: ghostclock_tier_disagreement_ns > 200
@@ -35,6 +44,7 @@ groups:
         labels: { severity: warning, team: broadcast-eng }
         annotations:
           summary: "{{ $labels.node }} ölçüm katmanları ayrışıyor — kararlar askıya alındı"
+          runbook: "docs/mimari.md §3"
 
       - alert: Node_Integrity
         expr: ghostclock_agent_up == 0 or up{job="ghostclock"} == 0
@@ -42,15 +52,55 @@ groups:
         labels: { severity: warning, team: broadcast-eng }
         annotations:
           summary: "{{ $labels.instance }} ajanı yanıt vermiyor"
+          runbook: "docs/mimari.md §11.4"
+
+      # phc2sys izlemesi yalnız `phc` yapılandırılmış arayüzlerde metrik üretir.
+      - alert: PHC_System_Offset
+        expr: abs(ghostclock_phc2sys_offset_ns) > 100000
+        for: 60s
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }}/{{ $labels.iface }} PHC ile sistem saati {{ $value }}ns ayrışmış (phc2sys'i ve utc_offset_s'i denetle)"
+          runbook: "docs/mimari.md §11.4"
+
+      - alert: PTP_Unicast_Denied
+        expr: increase(ghostclock_ptp_unicast_denials_total[5m]) > 0
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }}/{{ $labels.iface }} unicast GRANT reddi alıyor"
+          runbook: "docs/mimari.md §5.1"
+
+      - alert: PTP4L_Timeouts
+        expr: increase(ghostclock_ptp4l_timeouts_total{kind=~"announce|sync"}[5m]) > 0
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "{{ $labels.node }}/{{ $labels.iface }} ptp4l {{ $labels.kind }} zaman aşımı"
+          runbook: "docs/mimari.md §5.2"
 
       - alert: RTP_Packet_Loss
         expr: increase(ghostclock_rtp_loss_total[1m]) > 0
         labels: { severity: warning, team: broadcast-eng }
         annotations:
           summary: "{{ $labels.node }} {{ $labels.essence_class }} akışında paket kaybı"
+          runbook: "docs/mimari.md §5.5"
 
       - alert: Correlated_Incident_Open
         expr: ghostclock_incidents_open > 0
         labels: { severity: critical, team: broadcast-eng }
         annotations:
           summary: "Açık korelasyon olayı var — konum ve öneri için denetim kaydına bak"
+          runbook: "docs/mimari.md §10.1"
+
+      - alert: Northbound_Delivery_Failing
+        expr: increase(ghostclock_notify_failures_total[15m]) > 0
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "Webhook {{ $labels.webhook }} bildirimleri teslim edilemiyor"
+          runbook: "docs/northbound.md"
+
+      - alert: Fabric_Collector_Dropping
+        expr: increase(ghostclock_fabric_dropped_total{reason=~"unknown_source|queue_full"}[5m]) > 0
+        labels: { severity: warning, team: broadcast-eng }
+        annotations:
+          summary: "Fabric toplayıcısı olay atıyor ({{ $labels.reason }}) — switch adreslerini ve korelasyon bağlantısını denetle"
+          runbook: "docs/fabric.md"

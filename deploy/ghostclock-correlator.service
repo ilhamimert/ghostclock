@@ -9,6 +9,7 @@ ExecStart=/usr/local/bin/ghostclock-correlator --config /etc/ghostclock/correlat
 User=ghostclock
 Group=ghostclock
 StateDirectory=ghostclock
+StateDirectoryMode=0750
 Restart=on-failure
 # SIGTERM ile bildirim kuyrukları boşaltılır (en çok 5 sn).
 TimeoutStopSec=15

@@ -2,9 +2,8 @@
 name = "ghostclock-daemon"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.75"
 description = "GhostClock node ajanı — ST 2110 PTP zamanlama arıza tespiti (MVP iskeleti)"
-license = "BSD-2-Clause OR GPL-2.0"
+license = "BSD-2-Clause OR GPL-2.0-only"
 
 [[bin]]
 name = "ghostclockd"

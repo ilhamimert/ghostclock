@@ -2,9 +2,8 @@
 name = "ghostclock-fabric"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.75"
 description = "GhostClock fabric olay toplayıcısı: switch syslog'u -> mTLS -> L2 korelasyon (mimari §10.1)"
-license = "BSD-2-Clause OR GPL-2.0"
+license = "BSD-2-Clause OR GPL-2.0-only"
 
 [[bin]]
 name = "ghostclock-fabric"

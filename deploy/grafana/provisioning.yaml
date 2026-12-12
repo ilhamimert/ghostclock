@@ -1,0 +1,16 @@
+# Grafana pano sağlama (provisioning) örneği.
+# Kur: bu dosya      -> /etc/grafana/provisioning/dashboards/ghostclock.yaml
+#      ghostclock.json -> /var/lib/grafana/dashboards/ghostclock/
+# Prometheus veri kaynağı ayrıca tanımlanmış olmalı; pano onu üstteki
+# "Prometheus" (DS_PROMETHEUS) seçicisinden alır.
+apiVersion: 1
+
+providers:
+  - name: ghostclock
+    folder: GhostClock
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/ghostclock

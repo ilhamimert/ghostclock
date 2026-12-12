@@ -1,0 +1,28 @@
+GhostClock — çift lisans / dual license
+SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only
+
+[TR]
+GhostClock'u, seçiminize bağlı olarak aşağıdaki iki lisanstan BİRİNİN
+koşulları altında kullanabilir, değiştirebilir ve dağıtabilirsiniz:
+
+  * BSD 2-Clause lisansı      -> LICENSE-BSD-2-Clause
+  * GNU GPL sürüm 2 (yalnız 2) -> LICENSE-GPL-2.0
+
+eBPF programı (bpf/) çekirdeğe "Dual BSD/GPL" olarak bildirilir.
+
+Açıkça aksini belirtmediğiniz sürece, projeye dahil edilmek üzere
+gönderdiğiniz katkılar aynı çift lisansla, ek koşul olmadan lisanslanmış
+sayılır.
+
+[EN]
+You may use, modify and distribute GhostClock under the terms of EITHER of
+the following licenses, at your option:
+
+  * BSD 2-Clause License             -> LICENSE-BSD-2-Clause
+  * GNU GPL version 2 (version 2 only) -> LICENSE-GPL-2.0
+
+The eBPF program (bpf/) declares itself to the kernel as "Dual BSD/GPL".
+
+Unless you explicitly state otherwise, any contribution you submit for
+inclusion in the project is licensed under the same dual license, without
+additional terms or conditions.

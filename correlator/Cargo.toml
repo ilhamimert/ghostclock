@@ -2,9 +2,8 @@
 name = "ghostclock-correlator"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.75"
 description = "GhostClock L2 korelasyon/lokalizasyon + L3 danışman (mimari §10, §11.3)"
-license = "BSD-2-Clause OR GPL-2.0"
+license = "BSD-2-Clause OR GPL-2.0-only"
 
 [[bin]]
 name = "ghostclock-correlator"
