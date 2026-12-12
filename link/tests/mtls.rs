@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ghostclock_link::{client_config, serve, server_config, spawn_sender};
+use ghostclock_link::{client_config, send_once, serve, server_config, spawn_sender};
 use ghostclock_link::{FabricEvent, Message, TlsPaths};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use tokio::net::TcpListener;
@@ -98,4 +98,70 @@ async fn rejects_certificates_from_a_foreign_ca() {
     let tx = spawn_sender(addr, "correlator".into(), client_config(&paths).unwrap()).unwrap();
     tx.send(message("node-1")).await.unwrap();
     assert_eq!(recv(&mut rx).await, None);
+}
+
+const ONCE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn send_once_delivers_before_returning_and_checks_identity() {
+    let pki = Pki::new("once");
+    let (addr, mut rx) = start(&pki).await;
+    let config = client_config(&pki.issue("node-1")).unwrap();
+
+    send_once(
+        &addr,
+        "correlator",
+        config.clone(),
+        &message("node-1"),
+        ONCE_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recv(&mut rx).await, Some(message("node-1")));
+
+    // Sunucu kimlik uyuşmazlığında bağlantıyı sessizce kapatır; ileti işlenmez.
+    let _ = send_once(
+        &addr,
+        "correlator",
+        config,
+        &message("node-2"),
+        ONCE_TIMEOUT,
+    )
+    .await;
+    assert_eq!(recv(&mut rx).await, None);
+}
+
+#[tokio::test]
+async fn send_once_reports_a_rejected_certificate() {
+    let pki = Pki::new("once-own");
+    let foreign = Pki::new("once-foreign");
+    let (addr, mut rx) = start(&pki).await;
+    let mut paths = foreign.issue("node-1");
+    paths.ca = pki.dir.join("ca.pem");
+    let result = send_once(
+        &addr,
+        "correlator",
+        client_config(&paths).unwrap(),
+        &message("node-1"),
+        ONCE_TIMEOUT,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(recv(&mut rx).await, None);
+}
+
+#[tokio::test]
+async fn send_once_times_out_against_a_silent_server() {
+    let pki = Pki::new("once-silent");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let result = send_once(
+        &addr,
+        "correlator",
+        client_config(&pki.issue("node-1")).unwrap(),
+        &message("node-1"),
+        Duration::from_millis(300),
+    )
+    .await;
+    assert!(result.is_err());
 }

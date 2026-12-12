@@ -1,0 +1,20 @@
+[Unit]
+Description=GhostClock fabric olay toplayıcısı (syslog -> L2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ghostclock-fabric --config /etc/ghostclock/fabric.toml
+# TLS anahtarını okuyabilmesi için sabit kullanıcı (anahtar: root:ghostclock 0640).
+# 5514 > 1024 olduğu için hiçbir yetenek (capability) gerekmez.
+User=ghostclock
+Group=ghostclock
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

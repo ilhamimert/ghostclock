@@ -6,9 +6,11 @@ mod client;
 mod server;
 mod tls;
 
-pub use client::spawn_sender;
+pub use client::{send_once, spawn_sender};
 pub use server::serve;
 pub use tls::{client_config, server_config, TlsPaths};
+/// `send_once` ve `spawn_sender` çağıranları rustls bağımlılığı eklemesin diye.
+pub use tokio_rustls::rustls::ClientConfig;
 
 use ghostclock_core::event::HealthEvent;
 use serde::{Deserialize, Serialize};

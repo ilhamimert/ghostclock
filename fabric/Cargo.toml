@@ -1,0 +1,27 @@
+[package]
+name = "ghostclock-fabric"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.75"
+description = "GhostClock fabric olay toplayıcısı: switch syslog'u -> mTLS -> L2 korelasyon (mimari §10.1)"
+license = "BSD-2-Clause OR GPL-2.0"
+
+[[bin]]
+name = "ghostclock-fabric"
+path = "src/main.rs"
+
+[dependencies]
+ghostclock-core = { path = "../core" }
+ghostclock-link = { path = "../link" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+metrics = "0.23"
+metrics-exporter-prometheus = { version = "0.15", default-features = false, features = ["http-listener"] }
+
+[dev-dependencies]
+rcgen = "0.13"

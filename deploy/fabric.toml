@@ -1,0 +1,68 @@
+# GhostClock fabric olay toplayıcısı — örnek. /etc/ghostclock/fabric.toml
+# Switch'lere hiçbir şey yazılmaz; yalnız gönderdikleri syslog okunur.
+
+source            = "fabric-collector"        # sertifika SAN adı; correlator.toml `fabric_sources` içinde olmalı
+listen_syslog     = "0.0.0.0:5514"            # UDP; yalnız yönetim ağına açın (güvenlik duvarı)
+# prometheus_listen = "127.0.0.1:9985"
+dedupe_ms         = 5000                      # aynı (switch, kind) bu süre içinde bir kez iletilir
+
+[l2]                                          # korelasyona mTLS
+endpoint    = "correlator.example.net:9990"
+server_name = "correlator"
+ca          = "/etc/ghostclock/tls/ca.pem"
+cert        = "/etc/ghostclock/tls/fabric-collector.pem"
+key         = "/etc/ghostclock/tls/fabric-collector.key"
+
+# id = korelasyon topolojisindeki switch kimliği; addrs = syslog'un kaynak IP'si.
+# (Aşağıdaki adresler belgeleme aralığındandır; kendi adreslerinizi yazın.)
+[[switches]]
+id    = "leaf-a1"
+addrs = ["192.0.2.11"]
+[[switches]]
+id    = "leaf-b1"
+addrs = ["192.0.2.21"]
+
+# ---------------------------------------------------------------------------
+# Kurallar: satırda büyük/küçük harf duyarsız alt dize aranır, İLK uyan kazanır.
+# DİKKAT: aşağıdaki üretici ifadeleri ÖRNEKTİR ve gerçek switch çıktısıyla
+# eşleştirilmemiştir — **sahada doğrulanmalı**.
+# ---------------------------------------------------------------------------
+
+# Cisco (%LINEPROTO-5-UPDOWN, %LINK-3-UPDOWN) ve Arista: aynı ifade kalıbı.
+# Sahada doğrulanmalı.
+[[rules]]
+contains = "changed state to administratively down"
+kind     = "link-admin-down"
+[[rules]]
+contains = "changed state to down"
+kind     = "link-down"
+[[rules]]
+contains = "changed state to up"
+kind     = "link-up"
+
+# Juniper. Sahada doğrulanmalı.
+[[rules]]
+contains = "SNMP_TRAP_LINK_DOWN"
+kind     = "link-down"
+[[rules]]
+contains = "SNMP_TRAP_LINK_UP"
+kind     = "link-up"
+
+# BGP komşuluk değişimi (Cisco/Arista, Juniper). Sahada doğrulanmalı.
+[[rules]]
+contains = "BGP-5-ADJCHANGE"
+kind     = "bgp-adjacency"
+[[rules]]
+contains = "RPD_BGP_NEIGHBOR_STATE_CHANGED"
+kind     = "bgp-adjacency"
+
+# PIM komşuluk değişimi (Cisco/Arista, Juniper). Sahada doğrulanmalı.
+[[rules]]
+contains = "PIM-5-NBRCHG"
+kind     = "pim-neighbor"
+[[rules]]
+contains = "RPD_PIM_NBRDOWN"
+kind     = "pim-neighbor"
+[[rules]]
+contains = "RPD_PIM_NBRUP"
+kind     = "pim-neighbor"

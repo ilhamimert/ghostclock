@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["core", "link", "correlator", "daemon"]
+members = ["core", "link", "correlator", "daemon", "fabric"]
 
 # `cargo test -p ghostclock-core`  — hızlı, araç zinciri gerektirmez, her platformda.
-# `cargo build -p ghostclock-daemon` (Linux only) — eBPF + libbpf gerekir, bkz. daemon/README.
+# `cargo build -p ghostclock-daemon` (Linux only) — eBPF + libbpf gerekir, bkz. README.md.
 
 [profile.release]
 debug = 1

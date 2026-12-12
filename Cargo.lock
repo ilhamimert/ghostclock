@@ -447,6 +447,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -460,10 +461,13 @@ dependencies = [
  "ghostclock-link",
  "metrics",
  "metrics-exporter-prometheus",
+ "rcgen",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -484,6 +488,24 @@ dependencies = [
  "metrics-exporter-prometheus",
  "nix 0.29.0",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ghostclock-fabric"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ghostclock-core",
+ "ghostclock-link",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rcgen",
+ "serde",
+ "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]
